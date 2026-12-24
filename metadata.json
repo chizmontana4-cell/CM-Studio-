@@ -1,0 +1,6 @@
+{
+  "name": "CM Studio",
+  "description": "Mobile-first music production workstation (DAW) powered by CHIZ AI with step sequencer, piano roll, playlist, mixer, synthesis engine, and WAV/MIDI export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

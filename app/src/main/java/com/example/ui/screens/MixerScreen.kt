@@ -1,0 +1,430 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.audio.TransportSnapshot
+import com.example.data.model.Channel
+import com.example.data.model.ChannelFx
+import com.example.data.model.DawProject
+import com.example.data.model.MasterFx
+import com.example.ui.theme.ElectricAmber
+import com.example.ui.theme.MeterYellow
+import com.example.ui.theme.PlayGreen
+import com.example.ui.theme.RecordRed
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioElevated
+import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.StudioTeal
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+@Composable
+fun MixerScreen(
+    project: DawProject,
+    transport: TransportSnapshot,
+    selectedChannelId: String?,
+    onSelectChannel: (String) -> Unit,
+    onUpdateChannelFx: (String, ChannelFx) -> Unit,
+    onUpdateSynthParams: (String, Float, Float, Int) -> Unit,
+    onToggleMute: (String) -> Unit,
+    onToggleSolo: (String) -> Unit,
+    onUpdateMasterFx: (MasterFx) -> Unit
+) {
+    val selectedChannel = project.channels.find { it.id == selectedChannelId } ?: project.channels.firstOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(StudioObsidian)
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 16.dp)
+    ) {
+        // Horizontal Mixer Console Strips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(238.dp)
+                .background(StudioPanel)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Master Strip first
+            MasterStrip(
+                masterFx = project.masterFx,
+                peakL = transport.masterPeakL,
+                peakR = transport.masterPeakR,
+                onUpdate = onUpdateMasterFx
+            )
+
+            project.channels.forEach { ch ->
+                ChannelStrip(
+                    channel = ch,
+                    peak = transport.channelPeaks[ch.id] ?: 0f,
+                    isSelected = ch.id == selectedChannel?.id,
+                    onSelect = { onSelectChannel(ch.id) },
+                    onVolumeChange = { onUpdateChannelFx(ch.id, ch.fx.copy(volume = it)) },
+                    onToggleMute = { onToggleMute(ch.id) },
+                    onToggleSolo = { onToggleSolo(ch.id) }
+                )
+            }
+        }
+
+        // Selected Channel Effects Rack
+        if (selectedChannel != null) {
+            val fx = selectedChannel.fx
+            val chColor = Color(selectedChannel.colorHex)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, tint = chColor, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "${selectedChannel.name.uppercase()} • EFFECTS & SYNTH RACK",
+                        style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary)
+                    )
+                }
+
+                // Pan & 3-Band EQ
+                FxCard(title = "PAN & 3-BAND EQ", accent = chColor) {
+                    FxSliderRow("Pan", fx.pan, -1f..1f, if (fx.pan < -0.05f) "L${(-fx.pan * 100).toInt()}" else if (fx.pan > 0.05f) "R${(fx.pan * 100).toInt()}" else "C") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(pan = it))
+                    }
+                    FxSliderRow("Low EQ", fx.eqLow, -12f..12f, "${fx.eqLow.toInt()} dB") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(eqLow = it))
+                    }
+                    FxSliderRow("Mid EQ", fx.eqMid, -12f..12f, "${fx.eqMid.toInt()} dB") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(eqMid = it))
+                    }
+                    FxSliderRow("High EQ", fx.eqHigh, -12f..12f, "${fx.eqHigh.toInt()} dB") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(eqHigh = it))
+                    }
+                }
+
+                // Filter, Reverb, Delay, Distortion, Compressor
+                FxToggleCard("LOW-PASS FILTER", fx.filterEnabled, StudioTeal, {
+                    onUpdateChannelFx(selectedChannel.id, fx.copy(filterEnabled = it))
+                }) {
+                    FxSliderRow("Cutoff", fx.filterCutoff, 0.08f..1f, "${(fx.filterCutoff * 100).toInt()}%") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(filterCutoff = it))
+                    }
+                }
+
+                FxToggleCard("STEREO REVERB SEND", fx.reverbEnabled, Color(0xFF818CF8), {
+                    onUpdateChannelFx(selectedChannel.id, fx.copy(reverbEnabled = it))
+                }) {
+                    FxSliderRow("Mix", fx.reverbMix, 0f..1f, "${(fx.reverbMix * 100).toInt()}%") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(reverbMix = it))
+                    }
+                }
+
+                FxToggleCard("SYNC DELAY", fx.delayEnabled, ElectricAmber, {
+                    onUpdateChannelFx(selectedChannel.id, fx.copy(delayEnabled = it))
+                }) {
+                    FxSliderRow("Mix", fx.delayMix, 0f..0.85f, "${(fx.delayMix * 100).toInt()}%") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(delayMix = it))
+                    }
+                    FxSliderRow("Time", fx.delayTimeMs.toFloat(), 90f..550f, "${fx.delayTimeMs} ms") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(delayTimeMs = it.toInt()))
+                    }
+                }
+
+                FxToggleCard("DRIVE / DISTORTION", fx.distortionEnabled, RecordRed, {
+                    onUpdateChannelFx(selectedChannel.id, fx.copy(distortionEnabled = it))
+                }) {
+                    FxSliderRow("Drive", fx.distortionDrive, 0f..1f, "${(fx.distortionDrive * 100).toInt()}%") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(distortionDrive = it))
+                    }
+                }
+
+                FxToggleCard("DYNAMICS COMPRESSOR", fx.compressorEnabled, PlayGreen, {
+                    onUpdateChannelFx(selectedChannel.id, fx.copy(compressorEnabled = it))
+                }) {
+                    FxSliderRow("Ratio", fx.compressorRatio, 0f..1f, "${(1 + fx.compressorRatio * 8).toInt()}:1") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(compressorRatio = it))
+                    }
+                }
+
+                // Instrument Envelope & Tuning
+                FxCard(title = "INSTRUMENT SETTINGS", accent = ElectricAmber) {
+                    FxSliderRow("Attack", selectedChannel.attackScale, 0.4f..2.5f, "${"%.1f".format(selectedChannel.attackScale)}x") {
+                        onUpdateSynthParams(selectedChannel.id, it, selectedChannel.decayScale, selectedChannel.pitchSemitones)
+                    }
+                    FxSliderRow("Decay", selectedChannel.decayScale, 0.4f..2.4f, "${"%.1f".format(selectedChannel.decayScale)}x") {
+                        onUpdateSynthParams(selectedChannel.id, selectedChannel.attackScale, it, selectedChannel.pitchSemitones)
+                    }
+                    FxSliderRow("Tune", selectedChannel.pitchSemitones.toFloat(), -12f..12f, "${selectedChannel.pitchSemitones} st") {
+                        onUpdateSynthParams(selectedChannel.id, selectedChannel.attackScale, selectedChannel.decayScale, it.toInt())
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MasterStrip(
+    masterFx: MasterFx,
+    peakL: Float,
+    peakR: Float,
+    onUpdate: (MasterFx) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(86.dp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .background(StudioObsidian)
+            .border(1.5.dp, ElectricAmber.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("MASTER", style = MaterialTheme.typography.labelSmall.copy(color = ElectricAmber, fontWeight = FontWeight.Bold))
+        Row(
+            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            VuBar(peak = peakL, modifier = Modifier.width(8.dp).fillMaxHeight())
+            VuBar(peak = peakR, modifier = Modifier.width(8.dp).fillMaxHeight())
+        }
+        Text("${(masterFx.volume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary))
+        Slider(
+            value = masterFx.volume,
+            onValueChange = { onUpdate(masterFx.copy(volume = it)) },
+            valueRange = 0f..1.3f,
+            colors = SliderDefaults.colors(thumbColor = ElectricAmber, activeTrackColor = ElectricAmber),
+            modifier = Modifier.height(24.dp).testTag("master_volume_slider")
+        )
+        Surface(
+            onClick = { onUpdate(masterFx.copy(limiterEnabled = !masterFx.limiterEnabled)) },
+            shape = RoundedCornerShape(5.dp),
+            color = if (masterFx.limiterEnabled) PlayGreen.copy(alpha = 0.25f) else StudioElevated,
+            modifier = Modifier.minimumInteractiveComponentSize().fillMaxWidth()
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 4.dp)) {
+                Text(
+                    if (masterFx.limiterEnabled) "LIM ON" else "LIM OFF",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = if (masterFx.limiterEnabled) PlayGreen else TextMuted,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelStrip(
+    channel: Channel,
+    peak: Float,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSolo: () -> Unit
+) {
+    val chColor = Color(channel.colorHex)
+    Column(
+        modifier = Modifier
+            .width(78.dp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isSelected) StudioElevated else StudioObsidian)
+            .border(if (isSelected) 1.5.dp else 0.75.dp, if (isSelected) chColor else StudioBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onSelect)
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = channel.name,
+            style = MaterialTheme.typography.labelSmall.copy(color = chColor, fontWeight = FontWeight.Bold, fontSize = 9.sp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Box(
+            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            VuBar(peak = peak, modifier = Modifier.width(12.dp).fillMaxHeight())
+        }
+        Text("${(channel.fx.volume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary, fontSize = 9.sp))
+        Slider(
+            value = channel.fx.volume,
+            onValueChange = onVolumeChange,
+            valueRange = 0f..1.2f,
+            colors = SliderDefaults.colors(thumbColor = chColor, activeTrackColor = chColor),
+            modifier = Modifier.height(22.dp).testTag("mixer_vol_${channel.name}")
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (channel.muted) RecordRed.copy(alpha = 0.3f) else StudioPanel)
+                    .clickable(onClick = onToggleMute),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("M", style = MaterialTheme.typography.labelSmall.copy(color = if (channel.muted) RecordRed else TextMuted, fontSize = 9.sp))
+            }
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (channel.soloed) ElectricAmber.copy(alpha = 0.3f) else StudioPanel)
+                    .clickable(onClick = onToggleSolo),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("S", style = MaterialTheme.typography.labelSmall.copy(color = if (channel.soloed) ElectricAmber else TextMuted, fontSize = 9.sp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun VuBar(peak: Float, modifier: Modifier = Modifier) {
+    val p = peak.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xFF0A0C10))
+            .border(0.5.dp, StudioBorder, RoundedCornerShape(3.dp)),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(p)
+                .background(
+                    Brush.verticalGradient(listOf(RecordRed, MeterYellow, PlayGreen))
+                )
+        )
+    }
+}
+
+@Composable
+private fun FxCard(title: String, accent: Color, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(StudioPanel)
+            .border(0.75.dp, StudioBorder, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.labelSmall.copy(color = accent, fontWeight = FontWeight.Bold))
+        content()
+    }
+}
+
+@Composable
+private fun FxToggleCard(
+    title: String,
+    enabled: Boolean,
+    accent: Color,
+    onToggle: (Boolean) -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(StudioPanel)
+            .border(0.75.dp, if (enabled) accent.copy(alpha = 0.7f) else StudioBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(title, style = MaterialTheme.typography.labelSmall.copy(color = if (enabled) accent else TextMuted, fontWeight = FontWeight.Bold))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(checkedThumbColor = StudioObsidian, checkedTrackColor = accent)
+            )
+        }
+        if (enabled) {
+            Spacer(Modifier.height(4.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FxSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    readout: String,
+    onChange: (Float) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(label, style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary), modifier = Modifier.width(58.dp))
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f).height(26.dp)
+        )
+        Text(readout, style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary), modifier = Modifier.width(54.dp))
+    }
+}

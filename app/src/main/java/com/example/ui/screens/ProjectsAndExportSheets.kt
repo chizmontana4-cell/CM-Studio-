@@ -1,0 +1,508 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.audio.ExportFormat
+import com.example.data.db.ProjectSummary
+import com.example.data.model.DawProject
+import com.example.data.model.GenrePreset
+import com.example.ui.theme.ElectricAmber
+import com.example.ui.theme.PlayGreen
+import com.example.ui.theme.RecordRed
+import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioElevated
+import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioPanel
+import com.example.ui.theme.StudioTeal
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.viewmodel.ExportUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProjectsSheet(
+    currentProject: DawProject,
+    projects: List<ProjectSummary>,
+    onCreateNew: (GenrePreset, String) -> Unit,
+    onOpenProject: (String) -> Unit,
+    onDuplicateProject: (String) -> Unit,
+    onRenameCurrent: (String) -> Unit,
+    onDeleteProject: (String) -> Unit,
+    onImportJson: (Uri) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showNewDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<ProjectSummary?>(null) }
+    val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            onImportJson(uri)
+            onDismiss()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = StudioPanel
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 650.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Studio Hero Banner Header
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(124.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, StudioBorder, RoundedCornerShape(14.dp))
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.studio_hero_banner_1798069405965),
+                    contentDescription = "CM Studio Hardware Banner",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().height(124.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, StudioObsidian.copy(alpha = 0.88f))
+                            )
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("CM STUDIO", style = MaterialTheme.typography.headlineSmall.copy(color = TextPrimary))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(12.dp))
+                            Text("Private Local Workspace • Autosave On", style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal))
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextPrimary)
+                    }
+                }
+            }
+
+            // Action row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { showNewDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricAmber, contentColor = StudioObsidian),
+                    modifier = Modifier.weight(1f).testTag("new_project_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New Beat")
+                }
+                OutlinedButton(
+                    onClick = { showRenameDialog = true },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Rename")
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = "Import JSON Backup", modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Text("SAVED PROJECTS (${projects.size})", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.Bold))
+
+            if (projects.isEmpty()) {
+                Text("No saved projects yet. Tap New Beat to start.", style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary))
+            } else {
+                projects.forEach { p ->
+                    val isCurrent = p.id == currentProject.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCurrent) StudioElevated else StudioObsidian)
+                            .border(
+                                width = if (isCurrent) 1.5.dp else 0.75.dp,
+                                color = if (isCurrent) ElectricAmber else StudioBorder,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                onOpenProject(p.id)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.FolderOpen,
+                            contentDescription = null,
+                            tint = if (isCurrent) ElectricAmber else StudioTeal,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = p.name,
+                                style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary)
+                            )
+                            Text(
+                                text = "${p.genre} • ${p.bpm} BPM • ${dateFmt.format(Date(p.updatedAt))}",
+                                style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary)
+                            )
+                        }
+                        IconButton(onClick = { onDuplicateProject(p.id) }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Duplicate", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { pendingDelete = p }) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = RecordRed.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewDialog) {
+        var name by remember { mutableStateOf("") }
+        var selectedPreset by remember { mutableStateOf(GenrePreset.SOULFUL_AMAPIANO) }
+        AlertDialog(
+            onDismissRequest = { showNewDialog = false },
+            containerColor = StudioPanel,
+            title = { Text("Create New Beat", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Project name") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricAmber,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Starter Genre Preset:", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GenrePreset.entries.forEach { preset ->
+                            val sel = preset == selectedPreset
+                            Surface(
+                                onClick = { selectedPreset = preset },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (sel) Color(preset.accentHex).copy(alpha = 0.25f) else StudioObsidian,
+                                modifier = Modifier.border(1.dp, if (sel) Color(preset.accentHex) else StudioBorder, RoundedCornerShape(8.dp))
+                            ) {
+                                Text(preset.title, style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary), modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onCreateNew(selectedPreset, name.ifBlank { "${selectedPreset.title} Beat" })
+                    showNewDialog = false
+                    onDismiss()
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRenameDialog) {
+        var newName by remember { mutableStateOf(currentProject.name) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = StudioPanel,
+            title = { Text("Rename Project", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ElectricAmber,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    )
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onRenameCurrent(newName)
+                    showRenameDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = StudioPanel,
+            title = { Text("Delete Project?", color = TextPrimary) },
+            text = { Text("Delete \"${target.name}\" permanently from this device?", color = TextSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteProject(target.id)
+                        pendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RecordRed, contentColor = TextPrimary)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExportSheet(
+    project: DawProject,
+    exportState: ExportUiState,
+    onExportToUri: (Uri, ExportFormat, Boolean) -> Unit,
+    onResetState: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var exportSong by remember { mutableStateOf(true) }
+    var pendingFormat by remember { mutableStateOf(ExportFormat.WAV) }
+
+    val saveFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        if (uri != null) {
+            onExportToUri(uri, pendingFormat, exportSong)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            onResetState()
+            onDismiss()
+        },
+        sheetState = sheetState,
+        containerColor = StudioPanel
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Text("EXPORT & FL STUDIO MOBILE", style = MaterialTheme.typography.titleMedium.copy(color = StudioTeal))
+                    Text("${project.name} • ${project.bpm} BPM • ${project.totalBars} bars", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                }
+                IconButton(onClick = {
+                    onResetState()
+                    onDismiss()
+                }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = TextMuted)
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioObsidian)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Export Full Song Arrangement", style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary))
+                    Text(
+                        if (exportSong) "Renders full ${project.totalBars}-bar playlist timeline" else "Renders active pattern loop only",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                    )
+                }
+                Switch(
+                    checked = exportSong,
+                    onCheckedChange = { exportSong = it },
+                    colors = SwitchDefaults.colors(checkedThumbColor = StudioObsidian, checkedTrackColor = ElectricAmber)
+                )
+            }
+
+            ExportFormat.entries.forEach { fmt ->
+                Surface(
+                    onClick = {
+                        pendingFormat = fmt
+                        val safeName = project.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "cm_beat" }
+                        saveFileLauncher.launch("$safeName.${fmt.ext}")
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioObsidian,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .testTag("export_${fmt.name.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.FileDownload,
+                            contentDescription = null,
+                            tint = if (fmt == ExportFormat.WAV) ElectricAmber else StudioTeal,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(fmt.label, style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary))
+                            Text(fmt.note, style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary))
+                        }
+                    }
+                }
+            }
+
+            when (exportState) {
+                is ExportUiState.Rendering -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Rendering ${exportState.format.label}... ${(exportState.progress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(color = ElectricAmber)
+                        )
+                        LinearProgressIndicator(
+                            progress = { exportState.progress },
+                            color = ElectricAmber,
+                            trackColor = StudioBorder,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                is ExportUiState.Done -> {
+                    val kb = (exportState.bytesWritten / 1024L).coerceAtLeast(1L)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(PlayGreen.copy(alpha = 0.16f))
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PlayGreen)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Exported ${exportState.format.label} (${kb} KB). Import .mid or .wav directly into FL Studio Mobile.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = TextPrimary)
+                        )
+                    }
+                }
+                is ExportUiState.Error -> {
+                    Text(exportState.message, style = MaterialTheme.typography.bodySmall.copy(color = RecordRed))
+                }
+                ExportUiState.Idle -> {}
+            }
+        }
+    }
+}
