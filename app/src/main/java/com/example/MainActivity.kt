@@ -40,11 +40,13 @@ import com.example.ui.components.TransportBar
 import com.example.ui.screens.ChannelRackScreen
 import com.example.ui.screens.ChizAiSheet
 import com.example.ui.screens.ExportSheet
+import com.example.ui.screens.MasteringScreen
 import com.example.ui.screens.MixerScreen
 import com.example.ui.screens.PianoRollScreen
 import com.example.ui.screens.PlaylistScreen
 import com.example.ui.screens.ProjectsSheet
 import com.example.ui.screens.SoundBrowserScreen
+import com.example.ui.screens.VocalStudioScreen
 import com.example.ui.theme.CmStudioTheme
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioElevated
@@ -91,6 +93,16 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
     val savedProjects by vm.savedProjects.collectAsStateWithLifecycle()
     val exportState by vm.exportState.collectAsStateWithLifecycle()
     val referenceState by vm.referenceState.collectAsStateWithLifecycle()
+    val selectedVocalTrackId by vm.selectedVocalTrackId.collectAsStateWithLifecycle()
+    val recorderMeter by vm.recorderMeter.collectAsStateWithLifecycle()
+    val inputDevices by vm.inputDevices.collectAsStateWithLifecycle()
+    val selectedInputDevice by vm.selectedInputDevice.collectAsStateWithLifecycle()
+    val recordStereo by vm.recordStereo.collectAsStateWithLifecycle()
+    val countInEnabled by vm.countInEnabled.collectAsStateWithLifecycle()
+    val punchInEnabled by vm.punchInEnabled.collectAsStateWithLifecycle()
+    val punchInBar by vm.punchInBar.collectAsStateWithLifecycle()
+    val mixAnalysis by vm.mixAnalysis.collectAsStateWithLifecycle()
+    val isAnalyzingMix by vm.isAnalyzingMix.collectAsStateWithLifecycle()
 
     var showChizAi by remember { mutableStateOf(false) }
     var showProjects by remember { mutableStateOf(false) }
@@ -113,11 +125,14 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
             TransportBar(
                 project = project,
                 transport = transport,
-                isRecording = isRecording,
+                isRecording = isRecording || recorderMeter.isRecording,
                 loopSongMode = loopSongMode,
                 metronomeEnabled = metronomeEnabled,
                 canUndo = canUndo,
                 canRedo = canRedo,
+                activeTab = activeTab,
+                showCompactShortcuts = !isWide,
+                onSelectTab = vm::selectTab,
                 onPlayPause = vm::togglePlayPause,
                 onStop = vm::stopPlayback,
                 onRecord = vm::toggleRecord,
@@ -180,6 +195,43 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                                 onResizeNote = vm::resizeLastNote,
                                 onClearNotes = vm::clearActiveChannelPattern
                             )
+                            StudioTab.VOCAL -> VocalStudioScreen(
+                                project = project,
+                                selectedTrackId = selectedVocalTrackId,
+                                meter = recorderMeter,
+                                inputDevices = inputDevices,
+                                selectedInputDevice = selectedInputDevice,
+                                recordStereo = recordStereo,
+                                countInEnabled = countInEnabled,
+                                punchInEnabled = punchInEnabled,
+                                punchInBar = punchInBar,
+                                vocalTrackPeaks = transport.vocalTrackPeaks,
+                                onSelectTrack = vm::selectVocalTrack,
+                                onAddTrack = { vm.addVocalTrack(it) },
+                                onRenameTrack = vm::renameVocalTrack,
+                                onRemoveTrack = vm::removeVocalTrack,
+                                onToggleMute = vm::toggleVocalMute,
+                                onToggleSolo = vm::toggleVocalSolo,
+                                onUpdateVolumePan = vm::updateVocalTrackVolumePan,
+                                onStartRecording = vm::startVocalRecording,
+                                onStopRecording = vm::stopVocalRecording,
+                                onRefreshDevices = vm::refreshInputDevices,
+                                onSelectInputDevice = vm::selectInputDevice,
+                                onToggleStereo = vm::toggleRecordStereo,
+                                onToggleCountIn = vm::toggleCountIn,
+                                onTogglePunchIn = vm::togglePunchIn,
+                                onSetPunchInBar = vm::setPunchInBar,
+                                onSetLatencyMs = vm::setInputLatencyMs,
+                                onSelectActiveTake = vm::selectActiveTake,
+                                onDeleteTake = vm::deleteVocalTake,
+                                onUpdateClip = vm::updateVocalClip,
+                                onSplitClip = vm::splitVocalClipAtMidpoint,
+                                onDuplicateClip = vm::duplicateVocalClip,
+                                onDeleteClip = vm::deleteVocalClip,
+                                onUpdateFx = vm::updateVocalFx,
+                                onSavePreset = vm::saveCustomVocalPreset,
+                                onOpenChizAi = { showChizAi = true }
+                            )
                             StudioTab.SONG -> PlaylistScreen(
                                 project = project,
                                 transport = transport,
@@ -203,7 +255,31 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                                 onUpdateSynthParams = vm::updateChannelSynthParams,
                                 onToggleMute = vm::toggleChannelMute,
                                 onToggleSolo = vm::toggleChannelSolo,
-                                onUpdateMasterFx = vm::updateMasterFx
+                                onUpdateMasterFx = vm::updateMasterFx,
+                                onUpdateBus = vm::updateBusSettings,
+                                onUpdateVocalVolume = { id, vol -> vm.updateVocalTrackVolumePan(id, volume = vol) },
+                                onToggleVocalMute = vm::toggleVocalMute,
+                                onToggleVocalSolo = vm::toggleVocalSolo,
+                                onOpenVocalStudio = { vm.selectTab(StudioTab.VOCAL) },
+                                onAnalyzeMix = {
+                                    vm.analyzeCurrentSong()
+                                    vm.selectTab(StudioTab.MASTER)
+                                },
+                                onOpenChizAi = { showChizAi = true }
+                            )
+                            StudioTab.MASTER -> MasteringScreen(
+                                project = project,
+                                transport = transport,
+                                analysis = mixAnalysis,
+                                isAnalyzing = isAnalyzingMix,
+                                onUpdateMastering = vm::updateMastering,
+                                onToggleAB = vm::toggleMasterAB,
+                                onAnalyzeSong = vm::analyzeCurrentSong,
+                                onAiMixAndMaster = {
+                                    vm.runAiMixAndMasterOffline()
+                                    showChizAi = true
+                                },
+                                onExportMaster = { showExport = true }
                             )
                             StudioTab.SOUNDS -> SoundBrowserScreen(
                                 project = project,

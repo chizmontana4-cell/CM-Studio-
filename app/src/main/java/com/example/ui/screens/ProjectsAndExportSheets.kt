@@ -50,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.ExportFormat
+import com.example.audio.ExportScope
 import com.example.data.db.ProjectSummary
 import com.example.data.model.DawProject
 import com.example.data.model.GenrePreset
@@ -365,19 +367,19 @@ fun ProjectsSheet(
 fun ExportSheet(
     project: DawProject,
     exportState: ExportUiState,
-    onExportToUri: (Uri, ExportFormat, Boolean) -> Unit,
+    onExportToUri: (Uri, ExportFormat, ExportScope) -> Unit,
     onResetState: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var exportSong by remember { mutableStateOf(true) }
-    var pendingFormat by remember { mutableStateOf(ExportFormat.WAV) }
+    var selectedScope by remember { mutableStateOf(ExportScope.MASTERED) }
+    var pendingFormat by remember { mutableStateOf(ExportFormat.WAV_24) }
 
     val saveFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
         if (uri != null) {
-            onExportToUri(uri, pendingFormat, exportSong)
+            onExportToUri(uri, pendingFormat, selectedScope)
         }
     }
 
@@ -392,14 +394,16 @@ fun ExportSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 660.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    Text("EXPORT & FL STUDIO MOBILE", style = MaterialTheme.typography.titleMedium.copy(color = StudioTeal))
-                    Text("${project.name} • ${project.bpm} BPM • ${project.totalBars} bars", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                    Text("EXPORT MASTER, STEMS & MIDI", style = MaterialTheme.typography.titleMedium.copy(color = StudioTeal))
+                    Text("${project.name} • ${project.bpm} BPM • ${project.totalBars} bars • ${project.vocalTracks.size} vocal tracks", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
                 }
                 IconButton(onClick = {
                     onResetState()
@@ -409,41 +413,53 @@ fun ExportSheet(
                 }
             }
 
+            Text("EXPORT SCOPE", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontWeight = FontWeight.Bold))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StudioObsidian)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Export Full Song Arrangement", style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary))
-                    Text(
-                        if (exportSong) "Renders full ${project.totalBars}-bar playlist timeline" else "Renders active pattern loop only",
-                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
-                    )
+                ExportScope.entries.forEach { scope ->
+                    val sel = scope == selectedScope
+                    Surface(
+                        onClick = { selectedScope = scope },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (sel) ElectricAmber.copy(alpha = 0.2f) else StudioObsidian,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(if (sel) 1.5.dp else 0.75.dp, if (sel) ElectricAmber else StudioBorder, RoundedCornerShape(8.dp))
+                            .testTag("scope_${scope.name.lowercase()}")
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                            Text(
+                                text = scope.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = if (sel) ElectricAmber else TextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
                 }
-                Switch(
-                    checked = exportSong,
-                    onCheckedChange = { exportSong = it },
-                    colors = SwitchDefaults.colors(checkedThumbColor = StudioObsidian, checkedTrackColor = ElectricAmber)
-                )
             }
+            Text(
+                text = selectedScope.subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+            )
 
             ExportFormat.entries.forEach { fmt ->
+                val isMaster24 = fmt == ExportFormat.WAV_24
                 Surface(
                     onClick = {
                         pendingFormat = fmt
-                        val safeName = project.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "cm_beat" }
-                        saveFileLauncher.launch("$safeName.${fmt.ext}")
+                        val scopeTag = selectedScope.name.lowercase()
+                        val safeName = project.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "cm_song" }
+                        saveFileLauncher.launch("${safeName}_${scopeTag}.${fmt.ext}")
                     },
                     shape = RoundedCornerShape(10.dp),
                     color = StudioObsidian,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .border(if (isMaster24) 1.5.dp else 1.dp, if (isMaster24) ElectricAmber.copy(alpha = 0.8f) else StudioBorder, RoundedCornerShape(10.dp))
                         .testTag("export_${fmt.name.lowercase()}")
                 ) {
                     Row(
@@ -453,7 +469,7 @@ fun ExportSheet(
                         Icon(
                             Icons.Default.FileDownload,
                             contentDescription = null,
-                            tint = if (fmt == ExportFormat.WAV) ElectricAmber else StudioTeal,
+                            tint = if (isMaster24 || fmt == ExportFormat.WAV) ElectricAmber else StudioTeal,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(Modifier.width(12.dp))
@@ -464,6 +480,11 @@ fun ExportSheet(
                     }
                 }
             }
+
+            Text(
+                text = "Note: Android natively encodes M4A AAC (192 kbps) for compact sharing instead of MP3, alongside uncompressed 16-bit & 24-bit PCM WAV masters.",
+                style = MaterialTheme.typography.labelSmall.copy(color = TextMuted)
+            )
 
             when (exportState) {
                 is ExportUiState.Rendering -> {
@@ -493,7 +514,7 @@ fun ExportSheet(
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = PlayGreen)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "Exported ${exportState.format.label} (${kb} KB). Import .mid or .wav directly into FL Studio Mobile.",
+                            "Exported ${exportState.scope.label} as ${exportState.format.label} (${kb} KB).",
                             style = MaterialTheme.typography.bodySmall.copy(color = TextPrimary)
                         )
                     }

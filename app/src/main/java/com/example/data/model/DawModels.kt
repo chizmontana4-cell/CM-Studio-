@@ -186,19 +186,37 @@ data class DawProject(
     val masterFx: MasterFx = MasterFx(),
     val favoriteSounds: Set<InstrumentType> = emptySet(),
     val aiHistory: List<AiEditRecord> = emptyList(),
+    val vocalTracks: List<VocalTrack> = emptyList(),
+    val busSettings: Map<MixBusType, BusSettings> = defaultMixBuses(),
+    val mastering: MasteringSettings = MasteringSettings(),
+    val savedVocalPresets: List<SavedVocalPreset> = emptyList(),
+    val inputLatencyMs: Int = 0,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val activePattern: Pattern?
         get() = patterns.find { it.id == activePatternId } ?: patterns.firstOrNull()
 
     val totalBars: Int
-        get() = (playlistClips.maxOfOrNull { it.startBar + it.lengthBars } ?: 8).coerceAtLeast(8)
+        get() {
+            val clipMax = playlistClips.maxOfOrNull { it.startBar + it.lengthBars } ?: 8
+            val vocalMax = vocalTracks.flatMap { vt ->
+                vt.clips.map { c ->
+                    val takeDurMs = vt.takes.find { it.id == c.takeId }?.durationMs ?: 0L
+                    val effectiveMs = if (c.trimEndMs > c.trimStartMs) (c.trimEndMs - c.trimStartMs) else (takeDurMs - c.trimStartMs).coerceAtLeast(0L)
+                    val msPerBar = (60_000.0 / bpm.coerceIn(55, 200)) * 4.0
+                    (c.startBar + (effectiveMs / msPerBar)).toInt() + 1
+                }
+            }.maxOrNull() ?: 8
+            return maxOf(clipMax, vocalMax, 8)
+        }
 }
 
 enum class StudioTab(val label: String) {
     RACK("Rack"),
     KEYS("Keys"),
+    VOCAL("Vocal"),
     SONG("Song"),
     MIX("Mix"),
+    MASTER("Master"),
     SOUNDS("Sounds")
 }

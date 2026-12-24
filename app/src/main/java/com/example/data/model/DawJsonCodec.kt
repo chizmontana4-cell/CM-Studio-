@@ -15,6 +15,7 @@ object DawJsonCodec {
         root.put("rootKey", project.rootKey)
         root.put("scale", project.scale.name)
         root.put("activePatternId", project.activePatternId)
+        root.put("inputLatencyMs", project.inputLatencyMs)
         root.put("updatedAt", project.updatedAt)
 
         root.put("channels", JSONArray().apply {
@@ -106,6 +107,105 @@ object DawJsonCodec {
             put("eqLow", project.masterFx.eqLow.toDouble())
             put("eqHigh", project.masterFx.eqHigh.toDouble())
             put("reverbTail", project.masterFx.reverbTail.toDouble())
+        })
+
+        root.put("vocalTracks", JSONArray().apply {
+            project.vocalTracks.forEach { vt ->
+                put(JSONObject().apply {
+                    put("id", vt.id)
+                    put("name", vt.name)
+                    put("role", vt.role.name)
+                    put("colorHex", vt.colorHex)
+                    put("bus", vt.bus.name)
+                    put("muted", vt.muted)
+                    put("soloed", vt.soloed)
+                    put("volume", vt.volume.toDouble())
+                    put("pan", vt.pan.toDouble())
+                    put("activeTakeId", vt.activeTakeId ?: "")
+                    put("activePresetName", vt.activePresetName)
+                    put("fx", encodeVocalFx(vt.fx))
+                    put("takes", JSONArray().apply {
+                        vt.takes.forEach { tk ->
+                            put(JSONObject().apply {
+                                put("id", tk.id)
+                                put("name", tk.name)
+                                put("filePath", tk.filePath)
+                                put("sampleRate", tk.sampleRate)
+                                put("channelCount", tk.channelCount)
+                                put("durationMs", tk.durationMs)
+                                put("peakDb", tk.peakDb.toDouble())
+                                put("rmsDb", tk.rmsDb.toDouble())
+                                put("clippedSamples", tk.clippedSamples)
+                                put("noiseFloorDb", tk.noiseFloorDb.toDouble())
+                                put("recordedAt", tk.recordedAt)
+                                put("peaks", JSONArray().apply {
+                                    tk.waveformPeaks.forEach { put(it.toDouble()) }
+                                })
+                            })
+                        }
+                    })
+                    put("clips", JSONArray().apply {
+                        vt.clips.forEach { cl ->
+                            put(JSONObject().apply {
+                                put("id", cl.id)
+                                put("takeId", cl.takeId)
+                                put("label", cl.label)
+                                put("startBar", cl.startBar.toDouble())
+                                put("trimStartMs", cl.trimStartMs)
+                                put("trimEndMs", cl.trimEndMs)
+                                put("fadeInMs", cl.fadeInMs)
+                                put("fadeOutMs", cl.fadeOutMs)
+                                put("gain", cl.gain.toDouble())
+                                put("offsetMs", cl.offsetMs)
+                            })
+                        }
+                    })
+                })
+            }
+        })
+
+        root.put("busSettings", JSONObject().apply {
+            project.busSettings.forEach { (type, bs) ->
+                put(type.name, JSONObject().apply {
+                    put("volume", bs.volume.toDouble())
+                    put("pan", bs.pan.toDouble())
+                    put("eqLowDb", bs.eqLowDb.toDouble())
+                    put("eqHighDb", bs.eqHighDb.toDouble())
+                    put("compRatio", bs.compRatio.toDouble())
+                    put("compEnabled", bs.compEnabled)
+                    put("muted", bs.muted)
+                    put("soloed", bs.soloed)
+                })
+            }
+        })
+
+        root.put("mastering", JSONObject().apply {
+            val m = project.mastering
+            put("enabled", m.enabled)
+            put("bypassedForAB", m.bypassedForAB)
+            put("eqLowDb", m.eqLowDb.toDouble())
+            put("eqMidDb", m.eqMidDb.toDouble())
+            put("eqHighDb", m.eqHighDb.toDouble())
+            put("multibandEnabled", m.multibandEnabled)
+            put("mbLowGainDb", m.mbLowGainDb.toDouble())
+            put("mbMidGainDb", m.mbMidGainDb.toDouble())
+            put("mbHighGainDb", m.mbHighGainDb.toDouble())
+            put("stereoWidth", m.stereoWidth.toDouble())
+            put("limiterEnabled", m.limiterEnabled)
+            put("limiterDriveDb", m.limiterDriveDb.toDouble())
+            put("limiterCeilingDb", m.limiterCeilingDb.toDouble())
+            put("targetLufs", m.targetLufs.toDouble())
+        })
+
+        root.put("savedVocalPresets", JSONArray().apply {
+            project.savedVocalPresets.forEach { sp ->
+                put(JSONObject().apply {
+                    put("id", sp.id)
+                    put("name", sp.name)
+                    put("genreTag", sp.genreTag)
+                    put("fx", encodeVocalFx(sp.fx))
+                })
+            }
         })
 
         root.put("favorites", JSONArray().apply {
@@ -255,6 +355,128 @@ object DawJsonCodec {
             )
         } else MasterFx()
 
+        val vocalTracks = mutableListOf<VocalTrack>()
+        val vtArr = root.optJSONArray("vocalTracks") ?: JSONArray()
+        for (i in 0 until vtArr.length()) {
+            val o = vtArr.getJSONObject(i)
+            val role = runCatching { VocalRole.valueOf(o.optString("role")) }.getOrDefault(VocalRole.LEAD)
+            val bus = runCatching { MixBusType.valueOf(o.optString("bus")) }.getOrDefault(MixBusType.VOCAL)
+            val takes = mutableListOf<VocalTake>()
+            val tkArr = o.optJSONArray("takes") ?: JSONArray()
+            for (j in 0 until tkArr.length()) {
+                val to = tkArr.getJSONObject(j)
+                val peaksArr = to.optJSONArray("peaks") ?: JSONArray()
+                val peaks = (0 until peaksArr.length()).map { peaksArr.optDouble(it, 0.0).toFloat() }
+                takes.add(
+                    VocalTake(
+                        id = to.getString("id"),
+                        name = to.optString("name", "Take ${j + 1}"),
+                        filePath = to.optString("filePath"),
+                        sampleRate = to.optInt("sampleRate", 44100),
+                        channelCount = to.optInt("channelCount", 1),
+                        durationMs = to.optLong("durationMs", 0L),
+                        peakDb = to.optDouble("peakDb", -60.0).toFloat(),
+                        rmsDb = to.optDouble("rmsDb", -60.0).toFloat(),
+                        clippedSamples = to.optInt("clippedSamples", 0),
+                        noiseFloorDb = to.optDouble("noiseFloorDb", -60.0).toFloat(),
+                        waveformPeaks = peaks,
+                        recordedAt = to.optLong("recordedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+            val vClips = mutableListOf<VocalClip>()
+            val vcArr = o.optJSONArray("clips") ?: JSONArray()
+            for (j in 0 until vcArr.length()) {
+                val co = vcArr.getJSONObject(j)
+                vClips.add(
+                    VocalClip(
+                        id = co.getString("id"),
+                        takeId = co.getString("takeId"),
+                        label = co.optString("label", "Vocal Clip"),
+                        startBar = co.optDouble("startBar", 0.0).toFloat(),
+                        trimStartMs = co.optLong("trimStartMs", 0L),
+                        trimEndMs = co.optLong("trimEndMs", 0L),
+                        fadeInMs = co.optLong("fadeInMs", 20L),
+                        fadeOutMs = co.optLong("fadeOutMs", 35L),
+                        gain = co.optDouble("gain", 1.0).toFloat(),
+                        offsetMs = co.optLong("offsetMs", 0L)
+                    )
+                )
+            }
+            vocalTracks.add(
+                VocalTrack(
+                    id = o.getString("id"),
+                    name = o.optString("name", "Vocal"),
+                    role = role,
+                    colorHex = o.optLong("colorHex", role.colorHex),
+                    bus = bus,
+                    muted = o.optBoolean("muted", false),
+                    soloed = o.optBoolean("soloed", false),
+                    volume = o.optDouble("volume", 0.88).toFloat(),
+                    pan = o.optDouble("pan", 0.0).toFloat(),
+                    fx = decodeVocalFx(o.optJSONObject("fx")),
+                    takes = takes,
+                    activeTakeId = o.optString("activeTakeId").takeIf { it.isNotBlank() },
+                    clips = vClips,
+                    activePresetName = o.optString("activePresetName", "Natural")
+                )
+            )
+        }
+
+        val busMap = defaultMixBuses().toMutableMap()
+        val bsObj = root.optJSONObject("busSettings")
+        if (bsObj != null) {
+            MixBusType.entries.forEach { bt ->
+                val bo = bsObj.optJSONObject(bt.name)
+                if (bo != null) {
+                    busMap[bt] = BusSettings(
+                        volume = bo.optDouble("volume", 0.9).toFloat(),
+                        pan = bo.optDouble("pan", 0.0).toFloat(),
+                        eqLowDb = bo.optDouble("eqLowDb", 0.0).toFloat(),
+                        eqHighDb = bo.optDouble("eqHighDb", 0.0).toFloat(),
+                        compRatio = bo.optDouble("compRatio", 1.8).toFloat(),
+                        compEnabled = bo.optBoolean("compEnabled", false),
+                        muted = bo.optBoolean("muted", false),
+                        soloed = bo.optBoolean("soloed", false)
+                    )
+                }
+            }
+        }
+
+        val mstObj = root.optJSONObject("mastering")
+        val mastering = if (mstObj != null) {
+            MasteringSettings(
+                enabled = mstObj.optBoolean("enabled", true),
+                bypassedForAB = mstObj.optBoolean("bypassedForAB", false),
+                eqLowDb = mstObj.optDouble("eqLowDb", 0.0).toFloat(),
+                eqMidDb = mstObj.optDouble("eqMidDb", 0.0).toFloat(),
+                eqHighDb = mstObj.optDouble("eqHighDb", 0.0).toFloat(),
+                multibandEnabled = mstObj.optBoolean("multibandEnabled", false),
+                mbLowGainDb = mstObj.optDouble("mbLowGainDb", 0.0).toFloat(),
+                mbMidGainDb = mstObj.optDouble("mbMidGainDb", 0.0).toFloat(),
+                mbHighGainDb = mstObj.optDouble("mbHighGainDb", 0.0).toFloat(),
+                stereoWidth = mstObj.optDouble("stereoWidth", 1.0).toFloat(),
+                limiterEnabled = mstObj.optBoolean("limiterEnabled", true),
+                limiterDriveDb = mstObj.optDouble("limiterDriveDb", 0.0).toFloat(),
+                limiterCeilingDb = mstObj.optDouble("limiterCeilingDb", -0.3).toFloat(),
+                targetLufs = mstObj.optDouble("targetLufs", -14.0).toFloat()
+            )
+        } else MasteringSettings()
+
+        val savedPresets = mutableListOf<SavedVocalPreset>()
+        val spArr = root.optJSONArray("savedVocalPresets") ?: JSONArray()
+        for (i in 0 until spArr.length()) {
+            val so = spArr.getJSONObject(i)
+            savedPresets.add(
+                SavedVocalPreset(
+                    id = so.optString("id"),
+                    name = so.optString("name", "Custom"),
+                    genreTag = so.optString("genreTag", "Custom"),
+                    fx = decodeVocalFx(so.optJSONObject("fx"))
+                )
+            )
+        }
+
         val favs = mutableSetOf<InstrumentType>()
         val fArr = root.optJSONArray("favorites") ?: JSONArray()
         for (i in 0 until fArr.length()) {
@@ -294,6 +516,11 @@ object DawJsonCodec {
             masterFx = masterFx,
             favoriteSounds = favs,
             aiHistory = history,
+            vocalTracks = vocalTracks,
+            busSettings = busMap,
+            mastering = mastering,
+            savedVocalPresets = savedPresets,
+            inputLatencyMs = root.optInt("inputLatencyMs", 0),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
         )
     }
@@ -336,6 +563,75 @@ object DawJsonCodec {
             distortionEnabled = o.optBoolean("distortionEnabled", false),
             compressorRatio = o.optDouble("compressorRatio", 0.4).toFloat(),
             compressorEnabled = o.optBoolean("compressorEnabled", false)
+        )
+    }
+
+    private fun encodeVocalFx(fx: VocalFxChain): JSONObject = JSONObject().apply {
+        put("highPassHz", fx.highPassHz.toDouble())
+        put("eqLowDb", fx.eqLowDb.toDouble())
+        put("eqMidDb", fx.eqMidDb.toDouble())
+        put("eqPresenceDb", fx.eqPresenceDb.toDouble())
+        put("eqHighDb", fx.eqHighDb.toDouble())
+        put("compEnabled", fx.compEnabled)
+        put("compThresholdDb", fx.compThresholdDb.toDouble())
+        put("compRatio", fx.compRatio.toDouble())
+        put("compMakeupDb", fx.compMakeupDb.toDouble())
+        put("deEsserEnabled", fx.deEsserEnabled)
+        put("deEsserAmount", fx.deEsserAmount.toDouble())
+        put("noiseReductionEnabled", fx.noiseReductionEnabled)
+        put("noiseReductionAmount", fx.noiseReductionAmount.toDouble())
+        put("gateEnabled", fx.gateEnabled)
+        put("gateThresholdDb", fx.gateThresholdDb.toDouble())
+        put("reverbEnabled", fx.reverbEnabled)
+        put("reverbMix", fx.reverbMix.toDouble())
+        put("reverbDecay", fx.reverbDecay.toDouble())
+        put("delayEnabled", fx.delayEnabled)
+        put("delayMix", fx.delayMix.toDouble())
+        put("delayTimeMs", fx.delayTimeMs)
+        put("pitchCorrectionEnabled", fx.pitchCorrectionEnabled)
+        put("pitchCorrectionStrength", fx.pitchCorrectionStrength.toDouble())
+        put("doublerEnabled", fx.doublerEnabled)
+        put("doublerMix", fx.doublerMix.toDouble())
+        put("stereoWidth", fx.stereoWidth.toDouble())
+        put("saturationEnabled", fx.saturationEnabled)
+        put("saturationDrive", fx.saturationDrive.toDouble())
+        put("limiterEnabled", fx.limiterEnabled)
+        put("limiterCeilingDb", fx.limiterCeilingDb.toDouble())
+    }
+
+    private fun decodeVocalFx(o: JSONObject?): VocalFxChain {
+        if (o == null) return VocalFxChain()
+        return VocalFxChain(
+            highPassHz = o.optDouble("highPassHz", 80.0).toFloat(),
+            eqLowDb = o.optDouble("eqLowDb", 0.0).toFloat(),
+            eqMidDb = o.optDouble("eqMidDb", 0.0).toFloat(),
+            eqPresenceDb = o.optDouble("eqPresenceDb", 0.0).toFloat(),
+            eqHighDb = o.optDouble("eqHighDb", 0.0).toFloat(),
+            compEnabled = o.optBoolean("compEnabled", false),
+            compThresholdDb = o.optDouble("compThresholdDb", -18.0).toFloat(),
+            compRatio = o.optDouble("compRatio", 3.0).toFloat(),
+            compMakeupDb = o.optDouble("compMakeupDb", 2.0).toFloat(),
+            deEsserEnabled = o.optBoolean("deEsserEnabled", false),
+            deEsserAmount = o.optDouble("deEsserAmount", 0.35).toFloat(),
+            noiseReductionEnabled = o.optBoolean("noiseReductionEnabled", false),
+            noiseReductionAmount = o.optDouble("noiseReductionAmount", 0.3).toFloat(),
+            gateEnabled = o.optBoolean("gateEnabled", false),
+            gateThresholdDb = o.optDouble("gateThresholdDb", -42.0).toFloat(),
+            reverbEnabled = o.optBoolean("reverbEnabled", false),
+            reverbMix = o.optDouble("reverbMix", 0.22).toFloat(),
+            reverbDecay = o.optDouble("reverbDecay", 0.48).toFloat(),
+            delayEnabled = o.optBoolean("delayEnabled", false),
+            delayMix = o.optDouble("delayMix", 0.16).toFloat(),
+            delayTimeMs = o.optInt("delayTimeMs", 260),
+            pitchCorrectionEnabled = o.optBoolean("pitchCorrectionEnabled", false),
+            pitchCorrectionStrength = o.optDouble("pitchCorrectionStrength", 0.25).toFloat(),
+            doublerEnabled = o.optBoolean("doublerEnabled", false),
+            doublerMix = o.optDouble("doublerMix", 0.24).toFloat(),
+            stereoWidth = o.optDouble("stereoWidth", 1.0).toFloat(),
+            saturationEnabled = o.optBoolean("saturationEnabled", false),
+            saturationDrive = o.optDouble("saturationDrive", 0.18).toFloat(),
+            limiterEnabled = o.optBoolean("limiterEnabled", true),
+            limiterCeilingDb = o.optDouble("limiterCeilingDb", -1.0).toFloat()
         )
     }
 }

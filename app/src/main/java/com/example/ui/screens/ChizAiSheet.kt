@@ -83,12 +83,15 @@ fun ChizAiSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var prompt by remember { mutableStateOf("") }
     val quickPrompts = listOf(
+        "Make my vocals clearer",
+        "Help my voice sit inside this Amapiano beat",
+        "Reduce unwanted background noise",
+        "Make the chorus vocals wider",
+        "Balance my backing vocals",
+        "Help me mix this song professionally",
         "Make this piano melody more emotional",
         "Add a professional Amapiano log drum pattern",
-        "Make the drums swing more naturally",
-        "Create a soulful piano chord progression",
-        "Make the bass deeper and warmer",
-        "Balance all instruments in the mixer"
+        "Make the drums swing more naturally"
     )
 
     ModalBottomSheet(
@@ -121,8 +124,12 @@ fun ChizAiSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("CHIZ AI PRODUCER", style = MaterialTheme.typography.titleMedium.copy(color = ElectricAmber))
                     Text(
-                        "${project.name} • ${project.bpm} BPM • ${project.rootKey} ${project.scale.label} • ${project.channels.size} tracks",
+                        "${project.name} • ${project.bpm} BPM • ${project.channels.size} inst • ${project.vocalTracks.size} vocal",
                         style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary)
+                    )
+                    Text(
+                        "Private: raw vocal audio never leaves your device (numeric stats only).",
+                        style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal)
                     )
                 }
                 IconButton(onClick = onDismiss) {

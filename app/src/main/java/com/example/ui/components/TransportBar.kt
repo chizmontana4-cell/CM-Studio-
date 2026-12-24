@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.TransportSnapshot
 import com.example.data.model.DawProject
+import com.example.data.model.StudioTab
 import com.example.ui.theme.ElectricAmber
 import com.example.ui.theme.ElectricAmberSoft
 import com.example.ui.theme.MeterYellow
@@ -85,6 +86,9 @@ fun TransportBar(
     metronomeEnabled: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
+    activeTab: StudioTab = StudioTab.RACK,
+    showCompactShortcuts: Boolean = false,
+    onSelectTab: (StudioTab) -> Unit = {},
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onRecord: () -> Unit,
@@ -412,10 +416,42 @@ fun TransportBar(
                     modifier = Modifier.size(19.dp)
                 )
             }
+
+            if (showCompactShortcuts) {
+                listOf(StudioTab.SONG, StudioTab.SOUNDS).forEach { quickTab ->
+                    val sel = activeTab == quickTab
+                    Surface(
+                        onClick = { onSelectTab(quickTab) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (sel) ElectricAmberSoft else StudioPanel,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(
+                                1.dp,
+                                if (sel) ElectricAmber else StudioBorder,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .testTag("shortcut_${quickTab.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = quickTab.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = if (sel) ElectricAmber else TextSecondary,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
         }
 
-        // Ultra-thin live stereo master level meter strip
-        MasterPeakStrip(peakL = transport.masterPeakL, peakR = transport.masterPeakR)
+        // Ultra-thin live stereo master level meter strip + clipping indicator
+        MasterPeakStrip(
+            peakL = transport.masterPeakL,
+            peakR = transport.masterPeakR,
+            isClipping = transport.masterClipping
+        )
     }
 
     if (showBpmDialog) {
@@ -471,26 +507,42 @@ fun TransportBar(
 }
 
 @Composable
-private fun MasterPeakStrip(peakL: Float, peakR: Float) {
+private fun MasterPeakStrip(peakL: Float, peakR: Float, isClipping: Boolean) {
     val peak = maxOf(peakL, peakR).coerceIn(0f, 1f)
     val barColor = when {
-        peak > 0.9f -> RecordRed
+        isClipping || peak > 0.9f -> RecordRed
         peak > 0.72f -> MeterYellow
         else -> PlayGreen
     }
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(2.5.dp)
-            .background(StudioObsidian)
+            .background(StudioObsidian),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(fraction = peak)
-                .height(2.5.dp)
-                .background(
-                    Brush.horizontalGradient(listOf(PlayGreen, MeterYellow, barColor))
-                )
-        )
+                .weight(1f)
+                .height(3.dp)
+                .background(StudioObsidian)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction = peak)
+                    .height(3.dp)
+                    .background(
+                        Brush.horizontalGradient(listOf(PlayGreen, MeterYellow, barColor))
+                    )
+            )
+        }
+        if (isClipping) {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(RecordRed)
+            )
+        }
     }
 }

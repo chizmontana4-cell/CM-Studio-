@@ -5,13 +5,17 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Piano
 import androidx.compose.material.icons.outlined.ViewTimeline
 import androidx.compose.material3.Icon
@@ -35,11 +39,21 @@ import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 
+private val COMPACT_PRIMARY_TABS = listOf(
+    StudioTab.RACK,
+    StudioTab.KEYS,
+    StudioTab.VOCAL,
+    StudioTab.MIX,
+    StudioTab.MASTER
+)
+
 private fun iconForTab(tab: StudioTab, selected: Boolean): ImageVector = when (tab) {
     StudioTab.RACK -> if (selected) Icons.Filled.GridView else Icons.Outlined.GridView
     StudioTab.KEYS -> if (selected) Icons.Filled.Piano else Icons.Outlined.Piano
+    StudioTab.VOCAL -> if (selected) Icons.Filled.Mic else Icons.Outlined.Mic
     StudioTab.SONG -> if (selected) Icons.Filled.ViewTimeline else Icons.Outlined.ViewTimeline
     StudioTab.MIX -> if (selected) Icons.Filled.Equalizer else Icons.Outlined.Equalizer
+    StudioTab.MASTER -> if (selected) Icons.Filled.GraphicEq else Icons.Outlined.GraphicEq
     StudioTab.SOUNDS -> if (selected) Icons.Filled.LibraryMusic else Icons.Outlined.LibraryMusic
 }
 
@@ -53,7 +67,7 @@ fun StudioBottomBar(
         tonalElevation = 0.dp,
         windowInsets = WindowInsets.navigationBars
     ) {
-        StudioTab.entries.forEach { tab ->
+        COMPACT_PRIMARY_TABS.forEach { tab ->
             val selected = tab == activeTab
             NavigationBarItem(
                 selected = selected,

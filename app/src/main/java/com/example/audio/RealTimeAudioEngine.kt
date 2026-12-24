@@ -5,9 +5,11 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
 import android.util.Log
+import com.example.data.model.BusSettings
 import com.example.data.model.Channel
 import com.example.data.model.DawProject
 import com.example.data.model.InstrumentType
+import com.example.data.model.MixBusType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,7 +30,10 @@ data class TransportSnapshot(
     val currentStep: Int = 0,
     val masterPeakL: Float = 0f,
     val masterPeakR: Float = 0f,
-    val channelPeaks: Map<String, Float> = emptyMap()
+    val channelPeaks: Map<String, Float> = emptyMap(),
+    val vocalTrackPeaks: Map<String, Float> = emptyMap(),
+    val busPeaks: Map<MixBusType, Float> = emptyMap(),
+    val masterClipping: Boolean = false
 )
 
 class RealTimeAudioEngine {
@@ -41,7 +46,11 @@ class RealTimeAudioEngine {
     private val pendingVoices = ConcurrentLinkedQueue<Voice>()
     private val activeVoices = mutableListOf<Voice>()
     private val channelFxStates = ConcurrentHashMap<String, ChannelFxState>()
+    private val vocalFxStates = ConcurrentHashMap<String, VocalFxState>()
+    private val busStates = ConcurrentHashMap<MixBusType, BusProcessorState>()
+    private val wavCache = ConcurrentHashMap<String, WavFileReader.PcmData>()
     private val masterBus = MasterFxBus()
+    private val masteringProc = MasteringProcessor()
 
     private val _transportState = MutableStateFlow(TransportSnapshot())
     val transportState: StateFlow<TransportSnapshot> = _transportState.asStateFlow()
@@ -66,6 +75,16 @@ class RealTimeAudioEngine {
         project = newProject
     }
 
+    fun preloadTake(filePath: String) {
+        if (!wavCache.containsKey(filePath)) {
+            WavFileReader.readWav(filePath)?.let { wavCache[filePath] = it }
+        }
+    }
+
+    fun evictTakeCache(filePath: String) {
+        wavCache.remove(filePath)
+    }
+
     fun setLoopSongMode(songMode: Boolean) {
         loopSongMode = songMode
     }
@@ -74,11 +93,17 @@ class RealTimeAudioEngine {
         metronomeEnabled = enabled
     }
 
+    fun seekToBar(bar: Int) {
+        val proj = project ?: return
+        val samplesPerBar = (SAMPLE_RATE * 60.0 / proj.bpm.coerceIn(55, 200)) * 4.0
+        sampleCursor = (bar.coerceAtLeast(0) * samplesPerBar)
+        lastTriggeredStepIndex = -1
+        lastSongBar = bar.coerceAtLeast(0)
+    }
+
     fun play() {
         startEngine()
-        if (!isPlaying) {
-            isPlaying = true
-        }
+        if (!isPlaying) isPlaying = true
     }
 
     fun pause() {
@@ -129,7 +154,6 @@ class RealTimeAudioEngine {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         } catch (_: Throwable) {
-            // Ignored on host JVM tests
         }
         val minBuf = AudioTrack.getMinBufferSize(
             SAMPLE_RATE,
@@ -162,9 +186,14 @@ class RealTimeAudioEngine {
 
         val pcmOut = ShortArray(BUFFER_FRAMES * 2)
         val channelPair = FloatArray(2)
+        val instBusPair = FloatArray(2)
+        val vocalBusPair = FloatArray(2)
+        val backingBusPair = FloatArray(2)
         val masterPair = FloatArray(2)
+        val reverbSendPair = FloatArray(2)
         val perChannelAccum = HashMap<String, Float>()
         val perChannelPeak = HashMap<String, Float>()
+        val perVocalPeak = HashMap<String, Float>()
         var meterTick = 0
 
         try {
@@ -173,20 +202,20 @@ class RealTimeAudioEngine {
                 val proj = project
                 val bpm = (proj?.bpm ?: 112).coerceIn(55, 200)
                 val samplesPerStep = (SAMPLE_RATE * 60.0) / bpm / 4.0
+                val samplesPerBar = samplesPerStep * 16.0
 
-                // Drain audition / preview voices
                 while (true) {
                     val v = pendingVoices.poll() ?: break
                     activeVoices.add(v)
                 }
-
-                // Prevent runaway voice count on low-end phones
-                while (activeVoices.size > 48) {
-                    activeVoices.removeAt(0)
-                }
+                while (activeVoices.size > 48) activeVoices.removeAt(0)
 
                 var blockPeakL = 0f
                 var blockPeakR = 0f
+                var blockClipped = false
+                var peakInstBus = 0f
+                var peakVocBus = 0f
+                var peakBackBus = 0f
 
                 for (frame in 0 until BUFFER_FRAMES) {
                     if (isPlaying && proj != null) {
@@ -222,23 +251,20 @@ class RealTimeAudioEngine {
                         }
                     }
 
-                    // Mix active voices grouped by channel
+                    // Mix active synth/drum voices grouped by channel
                     perChannelAccum.clear()
                     val it = activeVoices.iterator()
                     while (it.hasNext()) {
                         val v = it.next()
                         val s = v.nextSample()
-                        if (v.done) {
-                            it.remove()
-                        } else {
-                            perChannelAccum[v.channelId] = (perChannelAccum[v.channelId] ?: 0f) + s
-                        }
+                        if (v.done) it.remove()
+                        else perChannelAccum[v.channelId] = (perChannelAccum[v.channelId] ?: 0f) + s
                     }
 
-                    var dryL = 0f
-                    var dryR = 0f
-                    var sendL = 0f
-                    var sendR = 0f
+                    instBusPair[0] = 0f; instBusPair[1] = 0f
+                    vocalBusPair[0] = 0f; vocalBusPair[1] = 0f
+                    backingBusPair[0] = 0f; backingBusPair[1] = 0f
+                    reverbSendPair[0] = 0f; reverbSendPair[1] = 0f
 
                     if (proj != null) {
                         val anySolo = proj.channels.any { it.soloed }
@@ -247,27 +273,93 @@ class RealTimeAudioEngine {
                             val audible = if (anySolo) ch.soloed else !ch.muted
                             if (!audible) continue
                             val fxState = channelFxStates.getOrPut(ch.id) { ChannelFxState() }
-                            channelPair[0] = 0f
-                            channelPair[1] = 0f
+                            channelPair[0] = 0f; channelPair[1] = 0f
                             val chPeak = fxState.processSample(raw, ch.fx, channelPair)
-                            dryL += channelPair[0]
-                            dryR += channelPair[1]
+                            instBusPair[0] += channelPair[0]
+                            instBusPair[1] += channelPair[1]
                             if (ch.fx.reverbEnabled && ch.fx.reverbMix > 0.01f) {
-                                sendL += channelPair[0] * ch.fx.reverbMix
-                                sendR += channelPair[1] * ch.fx.reverbMix
+                                reverbSendPair[0] += channelPair[0] * ch.fx.reverbMix
+                                reverbSendPair[1] += channelPair[1] * ch.fx.reverbMix
                             }
                             perChannelPeak[ch.id] = max(perChannelPeak[ch.id] ?: 0f, chPeak)
                         }
+
+                        // Mix multitrack recorded vocal clips synchronously when playing in Song Mode (or overdubbing)
+                        if (isPlaying && proj.vocalTracks.isNotEmpty()) {
+                            val playPosMs = (sampleCursor * 1000.0 / SAMPLE_RATE) + proj.inputLatencyMs
+                            val anyVocalSolo = proj.vocalTracks.any { it.soloed }
+                            for (vt in proj.vocalTracks) {
+                                val audible = if (anyVocalSolo) vt.soloed else !vt.muted
+                                if (!audible) continue
+                                var rawL = 0f
+                                var rawR = 0f
+                                for (clip in vt.clips) {
+                                    val take = vt.takes.find { it.id == clip.takeId } ?: continue
+                                    val pcm = wavCache[take.filePath] ?: continue
+                                    val clipStartMs = (clip.startBar * samplesPerBar * 1000.0 / SAMPLE_RATE) + clip.offsetMs
+                                    val relMs = playPosMs - clipStartMs
+                                    val effEndMs = if (clip.trimEndMs > clip.trimStartMs) clip.trimEndMs else take.durationMs
+                                    val effDurMs = (effEndMs - clip.trimStartMs).coerceAtLeast(0L)
+                                    if (relMs >= 0.0 && relMs < effDurMs) {
+                                        val srcSampleIdx = (((relMs + clip.trimStartMs) / 1000.0) * pcm.sampleRate).toInt()
+                                        if (srcSampleIdx in pcm.samplesMonoOrL.indices) {
+                                            var fade = 1f
+                                            if (clip.fadeInMs > 0 && relMs < clip.fadeInMs) {
+                                                fade *= (relMs / clip.fadeInMs).toFloat().coerceIn(0f, 1f)
+                                            }
+                                            val remainingMs = effDurMs - relMs
+                                            if (clip.fadeOutMs > 0 && remainingMs < clip.fadeOutMs) {
+                                                fade *= (remainingMs / clip.fadeOutMs).toFloat().coerceIn(0f, 1f)
+                                            }
+                                            val g = clip.gain * fade
+                                            rawL += pcm.samplesMonoOrL[srcSampleIdx] * g
+                                            rawR += pcm.samplesR[srcSampleIdx] * g
+                                        }
+                                    }
+                                }
+                                if (rawL != 0f || rawR != 0f) {
+                                    val vfx = vocalFxStates.getOrPut(vt.id) { VocalFxState() }
+                                    val targetBus = when (vt.bus) {
+                                        MixBusType.INSTRUMENTAL -> instBusPair
+                                        MixBusType.VOCAL -> vocalBusPair
+                                        MixBusType.BACKING -> backingBusPair
+                                    }
+                                    val vp = vfx.processStereoSample(rawL, rawR, vt.fx, vt.volume, vt.pan, targetBus, reverbSendPair)
+                                    perVocalPeak[vt.id] = max(perVocalPeak[vt.id] ?: 0f, vp)
+                                }
+                            }
+                        }
+
+                        // Sub-Bus Processing (Instrumental / Vocal / Backing)
+                        val anyBusSolo = proj.busSettings.values.any { it.soloed }
+                        val instSet = proj.busSettings[MixBusType.INSTRUMENTAL] ?: BusSettings()
+                        val vocSet = proj.busSettings[MixBusType.VOCAL] ?: BusSettings()
+                        val backSet = proj.busSettings[MixBusType.BACKING] ?: BusSettings()
+
+                        peakInstBus = max(peakInstBus, if (!anyBusSolo || instSet.soloed) {
+                            busStates.getOrPut(MixBusType.INSTRUMENTAL) { BusProcessorState() }.processInPlace(instBusPair, instSet)
+                        } else { instBusPair[0] = 0f; instBusPair[1] = 0f; 0f })
+
+                        peakVocBus = max(peakVocBus, if (!anyBusSolo || vocSet.soloed) {
+                            busStates.getOrPut(MixBusType.VOCAL) { BusProcessorState() }.processInPlace(vocalBusPair, vocSet)
+                        } else { vocalBusPair[0] = 0f; vocalBusPair[1] = 0f; 0f })
+
+                        peakBackBus = max(peakBackBus, if (!anyBusSolo || backSet.soloed) {
+                            busStates.getOrPut(MixBusType.BACKING) { BusProcessorState() }.processInPlace(backingBusPair, backSet)
+                        } else { backingBusPair[0] = 0f; backingBusPair[1] = 0f; 0f })
                     }
 
-                    // Add audition preview straight to bus
+                    var dryL = instBusPair[0] + vocalBusPair[0] + backingBusPair[0]
+                    var dryR = instBusPair[1] + vocalBusPair[1] + backingBusPair[1]
+
+                    // Audition preview straight to master
                     val aud = perChannelAccum["__audition__"]
                     if (aud != null) {
                         dryL += aud * 0.72f
                         dryR += aud * 0.72f
                     }
 
-                    // Add metronome click
+                    // Metronome click
                     if (metroAge < (SAMPLE_RATE * 0.035f).toInt()) {
                         val mt = metroAge.toFloat() / SAMPLE_RATE
                         val mf = if (metroAccent) 1760f else 1175f
@@ -278,9 +370,17 @@ class RealTimeAudioEngine {
                     }
 
                     val mfx = proj?.masterFx ?: com.example.data.model.MasterFx()
-                    masterBus.processMaster(dryL, dryR, sendL, sendR, mfx, masterPair)
+                    masterBus.processMaster(dryL, dryR, reverbSendPair[0], reverbSendPair[1], mfx, masterPair)
+
+                    // Apply Mastering Engine (respects A/B Bypass!)
+                    if (proj != null) {
+                        masteringProc.process(masterPair, proj.mastering)
+                    }
+
                     val outL = masterPair[0]
                     val outR = masterPair[1]
+                    val peakNow = max(abs(outL), abs(outR))
+                    if (peakNow >= 0.99f) blockClipped = true
                     blockPeakL = max(blockPeakL, abs(outL))
                     blockPeakR = max(blockPeakR, abs(outR))
 
@@ -300,11 +400,17 @@ class RealTimeAudioEngine {
                         currentStep = stepShown,
                         masterPeakL = blockPeakL.coerceIn(0f, 1f),
                         masterPeakR = blockPeakR.coerceIn(0f, 1f),
-                        channelPeaks = perChannelPeak.toMap()
+                        channelPeaks = perChannelPeak.toMap(),
+                        vocalTrackPeaks = perVocalPeak.toMap(),
+                        busPeaks = mapOf(
+                            MixBusType.INSTRUMENTAL to peakInstBus.coerceIn(0f, 1f),
+                            MixBusType.VOCAL to peakVocBus.coerceIn(0f, 1f),
+                            MixBusType.BACKING to peakBackBus.coerceIn(0f, 1f)
+                        ),
+                        masterClipping = blockClipped
                     )
-                    perChannelPeak.keys.toList().forEach { k ->
-                        perChannelPeak[k] = (perChannelPeak[k] ?: 0f) * 0.65f
-                    }
+                    perChannelPeak.keys.toList().forEach { k -> perChannelPeak[k] = (perChannelPeak[k] ?: 0f) * 0.65f }
+                    perVocalPeak.keys.toList().forEach { k -> perVocalPeak[k] = (perVocalPeak[k] ?: 0f) * 0.65f }
                 }
             }
         } catch (e: Exception) {
@@ -327,7 +433,6 @@ class RealTimeAudioEngine {
     ) {
         val secPerStep = (samplesPerStep / SAMPLE_RATE).toFloat()
         proj.channels.forEach { ch ->
-            // Step sequencer hits
             pattern.stepsByChannel[ch.id]?.forEach { st ->
                 if (st.stepIndex == stepIdx) {
                     activeVoices.add(
@@ -344,7 +449,6 @@ class RealTimeAudioEngine {
                     )
                 }
             }
-            // Piano roll notes starting at this step
             pattern.notesByChannel[ch.id]?.forEach { note ->
                 if (note.startStep >= stepIdx && note.startStep < stepIdx + 1f) {
                     activeVoices.add(
@@ -367,11 +471,10 @@ class RealTimeAudioEngine {
     private fun scheduleSongStep(proj: DawProject, bar: Int, stepInBar: Int, samplesPerStep: Double) {
         val anyTrackSolo = proj.playlistTracks.any { it.soloed }
         val activeClips = proj.playlistClips.filter { clip ->
-            val track = proj.playlistTracks.find { it.id == clip.trackId }
-            val audible = track != null && if (anyTrackSolo) track.soloed else !track.muted
+            val t = proj.playlistTracks.find { it.id == clip.trackId }
+            val audible = t != null && if (anyTrackSolo) t.soloed else !t.muted
             audible && bar >= clip.startBar && bar < clip.startBar + clip.lengthBars
         }
-        if (activeClips.isEmpty()) return
         val seenPatterns = mutableSetOf<String>()
         activeClips.forEach { clip ->
             if (seenPatterns.add(clip.patternId)) {
@@ -389,6 +492,10 @@ class RealTimeAudioEngine {
         audioThread = null
         activeVoices.clear()
         channelFxStates.clear()
+        vocalFxStates.clear()
+        busStates.clear()
+        wavCache.clear()
         masterBus.reset()
+        masteringProc.reset()
     }
 }

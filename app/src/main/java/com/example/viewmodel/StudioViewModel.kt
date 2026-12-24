@@ -10,14 +10,21 @@ import com.example.ai.ChizAiService
 import com.example.ai.ChizAiUiState
 import com.example.ai.OfflineAction
 import com.example.audio.AudioExporter
+import com.example.audio.AudioInputDevice
 import com.example.audio.ExportFormat
+import com.example.audio.ExportScope
+import com.example.audio.MixAnalysisEngine
+import com.example.audio.MixAnalysisReport
 import com.example.audio.RealTimeAudioEngine
+import com.example.audio.RecordingMeterState
 import com.example.audio.ReferenceAnalysisResult
 import com.example.audio.ReferenceAudioAnalyzer
 import com.example.audio.TransportSnapshot
+import com.example.audio.VocalRecorder
 import com.example.data.db.CmStudioDatabase
 import com.example.data.db.ProjectRepository
 import com.example.data.db.ProjectSummary
+import com.example.data.model.BusSettings
 import com.example.data.model.Channel
 import com.example.data.model.ChannelFx
 import com.example.data.model.DawJsonCodec
@@ -27,15 +34,22 @@ import com.example.data.model.GenrePresets
 import com.example.data.model.InstrumentType
 import com.example.data.model.LocalCompositionEngine
 import com.example.data.model.MasterFx
+import com.example.data.model.MasteringSettings
 import com.example.data.model.MidiNote
+import com.example.data.model.MixBusType
 import com.example.data.model.MusicTheory
 import com.example.data.model.Pattern
 import com.example.data.model.PlaylistClip
 import com.example.data.model.PlaylistTrack
+import com.example.data.model.SavedVocalPreset
 import com.example.data.model.ScaleType
 import com.example.data.model.SongSection
 import com.example.data.model.StepEvent
 import com.example.data.model.StudioTab
+import com.example.data.model.VocalClip
+import com.example.data.model.VocalFxChain
+import com.example.data.model.VocalRole
+import com.example.data.model.VocalTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -46,6 +60,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -54,7 +69,7 @@ private const val TAG = "StudioViewModel"
 sealed interface ExportUiState {
     data object Idle : ExportUiState
     data class Rendering(val progress: Float, val format: ExportFormat) : ExportUiState
-    data class Done(val format: ExportFormat, val bytesWritten: Long) : ExportUiState
+    data class Done(val format: ExportFormat, val scope: ExportScope, val bytesWritten: Long) : ExportUiState
     data class Error(val message: String) : ExportUiState
 }
 
@@ -69,12 +84,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val repository = ProjectRepository(CmStudioDatabase.getInstance(application).projectDao())
     private val audioEngine = RealTimeAudioEngine()
+    private val vocalRecorder = VocalRecorder(application)
     private val chizAiService = ChizAiService()
 
     val savedProjects: StateFlow<List<ProjectSummary>> = repository.projects
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val transport: StateFlow<TransportSnapshot> = audioEngine.transportState
+    val recorderMeter: StateFlow<RecordingMeterState> = vocalRecorder.meter
 
     private val _project = MutableStateFlow(GenrePresets.createProject(GenrePreset.SOULFUL_AMAPIANO, "Midnight Log Drum"))
     val project: StateFlow<DawProject> = _project.asStateFlow()
@@ -84,6 +101,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _selectedChannelId = MutableStateFlow<String?>(null)
     val selectedChannelId: StateFlow<String?> = _selectedChannelId.asStateFlow()
+
+    private val _selectedVocalTrackId = MutableStateFlow<String?>(null)
+    val selectedVocalTrackId: StateFlow<String?> = _selectedVocalTrackId.asStateFlow()
+
+    private val _inputDevices = MutableStateFlow<List<AudioInputDevice>>(emptyList())
+    val inputDevices: StateFlow<List<AudioInputDevice>> = _inputDevices.asStateFlow()
+
+    private val _selectedInputDevice = MutableStateFlow<AudioInputDevice?>(null)
+    val selectedInputDevice: StateFlow<AudioInputDevice?> = _selectedInputDevice.asStateFlow()
+
+    private val _recordStereo = MutableStateFlow(false)
+    val recordStereo: StateFlow<Boolean> = _recordStereo.asStateFlow()
+
+    private val _countInEnabled = MutableStateFlow(true)
+    val countInEnabled: StateFlow<Boolean> = _countInEnabled.asStateFlow()
+
+    private val _punchInEnabled = MutableStateFlow(false)
+    val punchInEnabled: StateFlow<Boolean> = _punchInEnabled.asStateFlow()
+
+    private val _punchInBar = MutableStateFlow(0)
+    val punchInBar: StateFlow<Int> = _punchInBar.asStateFlow()
 
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
@@ -106,6 +144,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _referenceState = MutableStateFlow<ReferenceUiState>(ReferenceUiState.Idle)
     val referenceState: StateFlow<ReferenceUiState> = _referenceState.asStateFlow()
 
+    private val _mixAnalysis = MutableStateFlow<MixAnalysisReport?>(null)
+    val mixAnalysis: StateFlow<MixAnalysisReport?> = _mixAnalysis.asStateFlow()
+
+    private val _isAnalyzingMix = MutableStateFlow(false)
+    val isAnalyzingMix: StateFlow<Boolean> = _isAnalyzingMix.asStateFlow()
+
     private val undoStack = ArrayDeque<DawProject>()
     private val redoStack = ArrayDeque<DawProject>()
     private val _canUndo = MutableStateFlow(false)
@@ -115,8 +159,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private var autosaveJob: Job? = null
     private var prePreviewProject: DawProject? = null
+    private var activeRecordingJob: Job? = null
 
     init {
+        refreshInputDevices()
         viewModelScope.launch {
             val loaded = repository.loadLatestOrCreateStarter()
             setProjectDirect(loaded)
@@ -126,9 +172,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun setProjectDirect(p: DawProject) {
         _project.value = p
         audioEngine.updateProject(p)
+        p.vocalTracks.flatMap { it.takes }.forEach { audioEngine.preloadTake(it.filePath) }
         if (_selectedChannelId.value == null || p.channels.none { it.id == _selectedChannelId.value }) {
             _selectedChannelId.value = p.channels.firstOrNull { !it.instrumentType.isDrum }?.id
                 ?: p.channels.firstOrNull()?.id
+        }
+        if (_selectedVocalTrackId.value == null || p.vocalTracks.none { it.id == _selectedVocalTrackId.value }) {
+            _selectedVocalTrackId.value = p.vocalTracks.firstOrNull()?.id
         }
     }
 
@@ -163,40 +213,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun showToast(msg: String) {
         _statusBanner.value = msg
         viewModelScope.launch {
-            delay(2600)
+            delay(2800)
             if (_statusBanner.value == msg) _statusBanner.value = null
         }
     }
 
-    // --- Navigation & Selection ---
-    fun selectTab(tab: StudioTab) {
-        _activeTab.value = tab
-    }
-
-    fun selectChannel(channelId: String) {
-        _selectedChannelId.value = channelId
-    }
+    fun selectTab(tab: StudioTab) { _activeTab.value = tab }
+    fun selectChannel(channelId: String) { _selectedChannelId.value = channelId }
+    fun selectVocalTrack(trackId: String) { _selectedVocalTrackId.value = trackId }
 
     // --- Transport ---
     fun togglePlayPause() {
-        if (transport.value.isPlaying) {
-            audioEngine.pause()
-        } else {
-            audioEngine.updateProject(_project.value)
-            audioEngine.play()
-        }
+        if (transport.value.isPlaying) audioEngine.pause()
+        else { audioEngine.updateProject(_project.value); audioEngine.play() }
     }
 
     fun stopPlayback() {
+        if (recorderMeter.value.isRecording) stopVocalRecording()
         audioEngine.stop()
         _isRecording.value = false
     }
 
     fun toggleRecord() {
         _isRecording.value = !_isRecording.value
-        if (_isRecording.value && !transport.value.isPlaying) {
-            audioEngine.play()
-        }
+        if (_isRecording.value && !transport.value.isPlaying) audioEngine.play()
     }
 
     fun toggleLoopMode() {
@@ -210,29 +250,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         audioEngine.setMetronome(_metronomeEnabled.value)
     }
 
-    fun setBpm(bpm: Int) {
-        commitEdit({ it.copy(bpm = bpm.coerceIn(55, 200)) })
-    }
-
-    fun cycleTimeSignature() {
-        commitEdit({
-            val nextNum = when (it.timeSignatureNum) {
-                4 -> 3
-                3 -> 6
-                else -> 4
-            }
-            it.copy(timeSignatureNum = nextNum)
-        })
-    }
-
-    fun setKeyAndScale(rootKey: String, scale: ScaleType) {
-        commitEdit({ it.copy(rootKey = rootKey, scale = scale) })
-    }
+    fun setBpm(bpm: Int) { commitEdit({ it.copy(bpm = bpm.coerceIn(55, 200)) }) }
+    fun cycleTimeSignature() { commitEdit({ it.copy(timeSignatureNum = when (it.timeSignatureNum) { 4 -> 3; 3 -> 6; else -> 4 }) }) }
+    fun setKeyAndScale(rootKey: String, scale: ScaleType) { commitEdit({ it.copy(rootKey = rootKey, scale = scale) }) }
+    fun setInputLatencyMs(ms: Int) { commitEdit({ it.copy(inputLatencyMs = ms.coerceIn(-250, 250)) }, recordUndo = false) }
 
     fun detectProjectScale() {
         val pat = _project.value.activePattern ?: return
-        val allNotes = pat.notesByChannel.values.flatten()
-        val (root, scale) = MusicTheory.detectScale(allNotes)
+        val (root, scale) = MusicTheory.detectScale(pat.notesByChannel.values.flatten())
         setKeyAndScale(root, scale)
         showToast("Detected key: $root ${scale.label}")
     }
@@ -259,203 +284,373 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Redid edit")
     }
 
-    // --- Live Audition & Recording ---
-    fun previewChannel(channel: Channel, pitch: Int? = null, velocity: Float = 0.88f) {
-        audioEngine.triggerPreview(channel, pitch, velocity)
-        // Record quantized step/note if Record is armed & playing
-        if (_isRecording.value && transport.value.isPlaying) {
-            val step = transport.value.currentStep
-            if (channel.instrumentType.isDrum) {
-                setStep(channel.id, step, active = true, velocity = velocity)
-            } else {
-                addOrToggleNote(channel.id, pitch ?: channel.instrumentType.defaultPitch, step.toFloat(), 1f, velocity)
+    // --- Multitrack Vocal Recording ---
+    fun refreshInputDevices() {
+        val devs = vocalRecorder.listInputDevices()
+        _inputDevices.value = devs
+        if (_selectedInputDevice.value == null) _selectedInputDevice.value = devs.firstOrNull()
+    }
+
+    fun selectInputDevice(device: AudioInputDevice) { _selectedInputDevice.value = device }
+    fun toggleRecordStereo() { _recordStereo.value = !_recordStereo.value }
+    fun toggleCountIn() { _countInEnabled.value = !_countInEnabled.value }
+    fun togglePunchIn() { _punchInEnabled.value = !_punchInEnabled.value }
+    fun setPunchInBar(bar: Int) { _punchInBar.value = bar.coerceIn(0, 60) }
+
+    fun addVocalTrack(role: VocalRole, customName: String? = null) {
+        val count = _project.value.vocalTracks.count { it.role == role } + 1
+        val track = VocalTrack(
+            name = customName?.takeIf { it.isNotBlank() } ?: "${role.label} $count",
+            role = role
+        )
+        commitEdit({ it.copy(vocalTracks = it.vocalTracks + track) })
+        _selectedVocalTrackId.value = track.id
+        showToast("Added ${track.name}")
+    }
+
+    fun renameVocalTrack(trackId: String, newName: String) {
+        val trimmed = newName.trim().ifBlank { return }
+        commitEdit({ p -> p.copy(vocalTracks = p.vocalTracks.map { if (it.id == trackId) it.copy(name = trimmed) else it }) })
+    }
+
+    fun removeVocalTrack(trackId: String) {
+        val track = _project.value.vocalTracks.find { it.id == trackId }
+        track?.takes?.forEach { audioEngine.evictTakeCache(it.filePath) }
+        commitEdit({ p -> p.copy(vocalTracks = p.vocalTracks.filterNot { it.id == trackId }) })
+        if (_selectedVocalTrackId.value == trackId) _selectedVocalTrackId.value = _project.value.vocalTracks.firstOrNull()?.id
+    }
+
+    fun startVocalRecording() {
+        if (recorderMeter.value.isRecording) return
+        val targetTrack = _project.value.vocalTracks.find { it.id == _selectedVocalTrackId.value }
+            ?: run {
+                val created = VocalTrack(name = "Lead Vocal 1", role = VocalRole.LEAD)
+                commitEdit({ it.copy(vocalTracks = it.vocalTracks + created) })
+                _selectedVocalTrackId.value = created.id
+                created
+            }
+
+        val startBar = if (_punchInEnabled.value) _punchInBar.value else 0
+        val takeNum = targetTrack.takes.size + 1
+        val takeName = "${targetTrack.name} - Take $takeNum"
+
+        activeRecordingJob?.cancel()
+        activeRecordingJob = viewModelScope.launch {
+            // Optional 4-beat count-in at current BPM
+            if (_countInEnabled.value) {
+                val beatMs = (60_000L / _project.value.bpm.coerceIn(55, 200))
+                audioEngine.setMetronome(true)
+                for (b in 4 downTo 1) {
+                    vocalRecorder.setCountInBeats(b)
+                    delay(beatMs)
+                }
+                vocalRecorder.setCountInBeats(0)
+                if (!_metronomeEnabled.value) audioEngine.setMetronome(false)
+            }
+
+            // Play backing instrumental synchronously in Song Mode while recording!
+            audioEngine.setLoopSongMode(true)
+            _loopSongMode.value = true
+            audioEngine.seekToBar(startBar)
+            audioEngine.play()
+
+            vocalRecorder.startRecording(
+                takeName = takeName,
+                preferredDevice = _selectedInputDevice.value,
+                stereo = _recordStereo.value,
+                onTakeSaved = { take ->
+                    audioEngine.preloadTake(take.filePath)
+                    val newClip = VocalClip(
+                        takeId = take.id,
+                        label = take.name,
+                        startBar = startBar.toFloat(),
+                        trimStartMs = 0L,
+                        trimEndMs = take.durationMs
+                    )
+                    commitEdit({ p ->
+                        p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                            if (vt.id == targetTrack.id) {
+                                vt.copy(
+                                    takes = vt.takes + take,
+                                    activeTakeId = take.id,
+                                    clips = vt.clips + newClip
+                                )
+                            } else vt
+                        })
+                    })
+                    showToast(
+                        if (take.clippedSamples > 0) "Saved $takeName (${take.clippedSamples} clipped samples!)"
+                        else "Saved $takeName (Peak ${"%.1f".format(take.peakDb)} dB)"
+                    )
+                },
+                onError = { err -> showToast(err) }
+            )
+        }
+    }
+
+    fun stopVocalRecording() {
+        activeRecordingJob?.cancel()
+        vocalRecorder.setCountInBeats(0)
+        vocalRecorder.stopRecording()
+        audioEngine.pause()
+    }
+
+    // --- Non-Destructive Vocal Editing & Comping ---
+    fun selectActiveTake(trackId: String, takeId: String) {
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                if (vt.id == trackId) {
+                    val tk = vt.takes.find { it.id == takeId }
+                    val updatedClips = if (tk != null && vt.clips.isNotEmpty()) {
+                        // Swap active take on first clip non-destructively (quick comping!)
+                        vt.clips.mapIndexed { idx, cl -> if (idx == 0) cl.copy(takeId = tk.id, label = tk.name, trimStartMs = 0L, trimEndMs = tk.durationMs) else cl }
+                    } else vt.clips
+                    vt.copy(activeTakeId = takeId, clips = updatedClips)
+                } else vt
+            })
+        })
+        showToast("Switched active take")
+    }
+
+    fun updateVocalClip(trackId: String, clip: VocalClip) {
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                if (vt.id == trackId) vt.copy(clips = vt.clips.map { if (it.id == clip.id) clip else it }) else vt
+            })
+        })
+    }
+
+    fun splitVocalClipAtMidpoint(trackId: String, clipId: String) {
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                if (vt.id != trackId) vt else {
+                    val src = vt.clips.find { it.id == clipId } ?: return@map vt
+                    val take = vt.takes.find { it.id == src.takeId } ?: return@map vt
+                    val endMs = if (src.trimEndMs > src.trimStartMs) src.trimEndMs else take.durationMs
+                    val midMs = src.trimStartMs + ((endMs - src.trimStartMs) / 2L)
+                    val msPerBar = (60_000.0 / p.bpm.coerceIn(55, 200)) * 4.0
+                    val deltaBars = ((midMs - src.trimStartMs) / msPerBar).toFloat()
+                    val first = src.copy(trimEndMs = midMs, label = "${src.label} (A)")
+                    val second = src.copy(id = UUID.randomUUID().toString(), startBar = src.startBar + deltaBars, trimStartMs = midMs, trimEndMs = endMs, label = "${src.label} (B)")
+                    vt.copy(clips = vt.clips.flatMap { if (it.id == clipId) listOf(first, second) else listOf(it) })
+                }
+            })
+        })
+        showToast("Split vocal clip non-destructively")
+    }
+
+    fun duplicateVocalClip(trackId: String, clipId: String) {
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                if (vt.id != trackId) vt else {
+                    val src = vt.clips.find { it.id == clipId } ?: return@map vt
+                    val dup = src.copy(id = UUID.randomUUID().toString(), startBar = src.startBar + 4f, label = "${src.label} Copy")
+                    vt.copy(clips = vt.clips + dup)
+                }
+            })
+        })
+    }
+
+    fun deleteVocalClip(trackId: String, clipId: String) {
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                if (vt.id == trackId) vt.copy(clips = vt.clips.filterNot { it.id == clipId }) else vt
+            })
+        })
+    }
+
+    fun deleteVocalTake(trackId: String, takeId: String) {
+        val take = _project.value.vocalTracks.find { it.id == trackId }?.takes?.find { it.id == takeId }
+        take?.let {
+            audioEngine.evictTakeCache(it.filePath)
+            runCatching { File(it.filePath).delete() }
+        }
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                if (vt.id == trackId) {
+                    val remaining = vt.takes.filterNot { it.id == takeId }
+                    vt.copy(
+                        takes = remaining,
+                        clips = vt.clips.filterNot { it.takeId == takeId },
+                        activeTakeId = if (vt.activeTakeId == takeId) remaining.lastOrNull()?.id else vt.activeTakeId
+                    )
+                } else vt
+            })
+        })
+    }
+
+    fun updateVocalTrackVolumePan(trackId: String, volume: Float? = null, pan: Float? = null) {
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { vt ->
+                if (vt.id == trackId) vt.copy(volume = volume ?: vt.volume, pan = pan ?: vt.pan) else vt
+            })
+        }, recordUndo = false)
+    }
+
+    fun toggleVocalMute(trackId: String) {
+        commitEdit({ p -> p.copy(vocalTracks = p.vocalTracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it }) }, recordUndo = false)
+    }
+
+    fun toggleVocalSolo(trackId: String) {
+        commitEdit({ p -> p.copy(vocalTracks = p.vocalTracks.map { if (it.id == trackId) it.copy(soloed = !it.soloed) else it }) }, recordUndo = false)
+    }
+
+    fun updateVocalFx(trackId: String, fx: VocalFxChain, presetName: String = "Custom") {
+        commitEdit({ p ->
+            p.copy(vocalTracks = p.vocalTracks.map { if (it.id == trackId) it.copy(fx = fx, activePresetName = presetName) else it })
+        }, recordUndo = false)
+    }
+
+    fun saveCustomVocalPreset(name: String, fx: VocalFxChain) {
+        val preset = SavedVocalPreset(name = name.trim().ifBlank { "My Vocal" }, genreTag = _project.value.genre.title, fx = fx)
+        commitEdit({ it.copy(savedVocalPresets = it.savedVocalPresets + preset) })
+        showToast("Saved vocal preset \"${preset.name}\"")
+    }
+
+    // --- Sub-Buses & Mastering Engine ---
+    fun updateBusSettings(bus: MixBusType, settings: BusSettings) {
+        commitEdit({ it.copy(busSettings = it.busSettings + (bus to settings)) }, recordUndo = false)
+    }
+
+    fun updateMastering(settings: MasteringSettings) {
+        commitEdit({ it.copy(mastering = settings) }, recordUndo = false)
+    }
+
+    fun toggleMasterAB() {
+        val m = _project.value.mastering
+        updateMastering(m.copy(bypassedForAB = !m.bypassedForAB))
+        showToast(if (!m.bypassedForAB) "A/B: Raw Unmastered Mix" else "A/B: Mastered Output")
+    }
+
+    fun analyzeCurrentSong() {
+        viewModelScope.launch {
+            _isAnalyzingMix.value = true
+            try {
+                val pcm = AudioExporter.renderToPcm16(_project.value, exportSongArrangement = true)
+                val report = MixAnalysisEngine.analyzePcm(pcm, _project.value)
+                _mixAnalysis.value = report
+                showToast("Analyzed: ${"%.1f".format(report.integratedLufs)} LUFS • Peak ${"%.1f".format(report.truePeakDb)} dB")
+            } catch (e: Exception) {
+                Log.e(TAG, "Mix analysis failed", e)
+                showToast("Analysis failed: ${e.localizedMessage}")
+            } finally {
+                _isAnalyzingMix.value = false
             }
         }
     }
 
-    fun auditionInstrument(type: InstrumentType) {
-        audioEngine.triggerInstrumentAudition(type)
+    fun runAiMixAndMasterOffline() {
+        viewModelScope.launch {
+            _isAnalyzingMix.value = true
+            try {
+                val report = _mixAnalysis.value ?: run {
+                    val pcm = AudioExporter.renderToPcm16(_project.value, exportSongArrangement = true)
+                    MixAnalysisEngine.analyzePcm(pcm, _project.value).also { _mixAnalysis.value = it }
+                }
+                val prop = chizAiService.applyOfflineProducerAction(_project.value, OfflineAction.AUTO_MIX_MASTER, report)
+                prePreviewProject = _project.value
+                _chizAiState.value = ChizAiUiState.ProposalReady(prop)
+            } finally {
+                _isAnalyzingMix.value = false
+            }
+        }
     }
 
-    // --- Channel Rack & Pattern Editing ---
+    // --- Instrument Audition, Channel Rack & Piano Roll ---
+    fun previewChannel(channel: Channel, pitch: Int? = null, velocity: Float = 0.88f) {
+        audioEngine.triggerPreview(channel, pitch, velocity)
+        if (_isRecording.value && transport.value.isPlaying) {
+            val step = transport.value.currentStep
+            if (channel.instrumentType.isDrum) setStep(channel.id, step, true, velocity)
+            else addOrToggleNote(channel.id, pitch ?: channel.instrumentType.defaultPitch, step.toFloat(), 1f, velocity)
+        }
+    }
+
+    fun auditionInstrument(type: InstrumentType) { audioEngine.triggerInstrumentAudition(type) }
+
     fun addChannel(type: InstrumentType, customName: String? = null) {
-        val newCh = Channel(
-            name = customName?.takeIf { it.isNotBlank() } ?: type.displayName,
-            instrumentType = type
-        )
-        commitEdit({ it.copy(channels = it.channels + newCh) })
-        _selectedChannelId.value = newCh.id
-        audioEngine.triggerPreview(newCh)
-        showToast("Added ${newCh.name}")
+        val ch = Channel(name = customName?.takeIf { it.isNotBlank() } ?: type.displayName, instrumentType = type)
+        commitEdit({ it.copy(channels = it.channels + ch) })
+        _selectedChannelId.value = ch.id
+        audioEngine.triggerPreview(ch)
+        showToast("Added ${ch.name}")
     }
 
     fun replaceSelectedChannelInstrument(type: InstrumentType) {
-        val chId = _selectedChannelId.value ?: return
-        commitEdit({ p ->
-            p.copy(channels = p.channels.map {
-                if (it.id == chId) it.copy(instrumentType = type, name = type.displayName, colorHex = type.defaultColor) else it
-            })
-        })
+        val id = _selectedChannelId.value ?: return
+        commitEdit({ p -> p.copy(channels = p.channels.map { if (it.id == id) it.copy(instrumentType = type, name = type.displayName, colorHex = type.defaultColor) else it }) })
         audioEngine.triggerInstrumentAudition(type)
         showToast("Loaded ${type.displayName}")
     }
 
     fun removeChannel(channelId: String) {
         if (_project.value.channels.size <= 1) return
-        commitEdit({ p ->
-            p.copy(
-                channels = p.channels.filterNot { it.id == channelId },
-                patterns = p.patterns.map { pat ->
-                    pat.copy(
-                        stepsByChannel = pat.stepsByChannel - channelId,
-                        notesByChannel = pat.notesByChannel - channelId
-                    )
-                }
-            )
-        })
-        if (_selectedChannelId.value == channelId) {
-            _selectedChannelId.value = _project.value.channels.firstOrNull()?.id
-        }
+        commitEdit({ p -> p.copy(channels = p.channels.filterNot { it.id == channelId }, patterns = p.patterns.map { it.copy(stepsByChannel = it.stepsByChannel - channelId, notesByChannel = it.notesByChannel - channelId) }) })
+        if (_selectedChannelId.value == channelId) _selectedChannelId.value = _project.value.channels.firstOrNull()?.id
     }
 
-    fun toggleChannelMute(channelId: String) {
-        commitEdit({ p ->
-            p.copy(channels = p.channels.map { if (it.id == channelId) it.copy(muted = !it.muted) else it })
-        }, recordUndo = false)
-    }
-
-    fun toggleChannelSolo(channelId: String) {
-        commitEdit({ p ->
-            p.copy(channels = p.channels.map { if (it.id == channelId) it.copy(soloed = !it.soloed) else it })
-        }, recordUndo = false)
-    }
-
-    fun updateChannelFx(channelId: String, fx: ChannelFx) {
-        commitEdit({ p ->
-            p.copy(channels = p.channels.map { if (it.id == channelId) it.copy(fx = fx) else it })
-        }, recordUndo = false)
-    }
-
-    fun updateChannelSynthParams(channelId: String, attack: Float, decay: Float, pitchSemi: Int) {
-        commitEdit({ p ->
-            p.copy(channels = p.channels.map {
-                if (it.id == channelId) it.copy(attackScale = attack, decayScale = decay, pitchSemitones = pitchSemi) else it
-            })
-        }, recordUndo = false)
-    }
-
-    fun updateMasterFx(fx: MasterFx) {
-        commitEdit({ it.copy(masterFx = fx) }, recordUndo = false)
-    }
+    fun toggleChannelMute(channelId: String) { commitEdit({ p -> p.copy(channels = p.channels.map { if (it.id == channelId) it.copy(muted = !it.muted) else it }) }, recordUndo = false) }
+    fun toggleChannelSolo(channelId: String) { commitEdit({ p -> p.copy(channels = p.channels.map { if (it.id == channelId) it.copy(soloed = !it.soloed) else it }) }, recordUndo = false) }
+    fun updateChannelFx(channelId: String, fx: ChannelFx) { commitEdit({ p -> p.copy(channels = p.channels.map { if (it.id == channelId) it.copy(fx = fx) else it }) }, recordUndo = false) }
+    fun updateChannelSynthParams(channelId: String, attack: Float, decay: Float, pitchSemi: Int) { commitEdit({ p -> p.copy(channels = p.channels.map { if (it.id == channelId) it.copy(attackScale = attack, decayScale = decay, pitchSemitones = pitchSemi) else it }) }, recordUndo = false) }
+    fun updateMasterFx(fx: MasterFx) { commitEdit({ it.copy(masterFx = fx) }, recordUndo = false) }
 
     fun toggleStep(channelId: String, stepIndex: Int) {
         val pat = _project.value.activePattern ?: return
-        val existing = pat.stepsByChannel[channelId].orEmpty()
-        val has = existing.any { it.stepIndex == stepIndex }
-        setStep(channelId, stepIndex, active = !has, velocity = 0.85f)
-        if (!has) {
-            _project.value.channels.find { it.id == channelId }?.let { audioEngine.triggerPreview(it) }
-        }
+        val has = pat.stepsByChannel[channelId].orEmpty().any { it.stepIndex == stepIndex }
+        setStep(channelId, stepIndex, !has, 0.85f)
+        if (!has) _project.value.channels.find { it.id == channelId }?.let { audioEngine.triggerPreview(it) }
     }
 
     fun setStep(channelId: String, stepIndex: Int, active: Boolean, velocity: Float = 0.85f) {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val current = pat.stepsByChannel[channelId].orEmpty().toMutableList()
-            current.removeAll { it.stepIndex == stepIndex }
-            if (active) current.add(StepEvent(stepIndex, velocity.coerceIn(0.15f, 1f)))
-            val updatedPat = pat.copy(stepsByChannel = pat.stepsByChannel + (channelId to current.sortedBy { it.stepIndex }))
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
+            val cur = pat.stepsByChannel[channelId].orEmpty().toMutableList()
+            cur.removeAll { it.stepIndex == stepIndex }
+            if (active) cur.add(StepEvent(stepIndex, velocity.coerceIn(0.15f, 1f)))
+            val up = pat.copy(stepsByChannel = pat.stepsByChannel + (channelId to cur.sortedBy { it.stepIndex }))
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) up else it })
         })
     }
 
     fun setPatternSwing(swing: Float) {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val updatedPat = pat.copy(swing = swing.coerceIn(0f, 0.45f))
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
+            val up = pat.copy(swing = swing.coerceIn(0f, 0.45f))
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) up else it })
         }, recordUndo = false)
     }
 
     fun variatePattern() {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val newSteps = pat.stepsByChannel.mapValues { (_, list) ->
-                LocalCompositionEngine.variateSteps(list, pat.lengthSteps)
-            }
-            val updatedPat = pat.copy(stepsByChannel = newSteps)
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
+            val ns = pat.stepsByChannel.mapValues { (_, list) -> LocalCompositionEngine.variateSteps(list, pat.lengthSteps) }
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(stepsByChannel = ns) else it })
         })
         showToast("Generated groove variation")
     }
 
-    fun selectPattern(patternId: String) {
-        commitEdit({ it.copy(activePatternId = patternId) }, recordUndo = false)
-    }
+    fun selectPattern(patternId: String) { commitEdit({ it.copy(activePatternId = patternId) }, recordUndo = false) }
+    fun addPattern() { val pat = Pattern(name = "Pattern ${_project.value.patterns.size + 1}"); commitEdit({ it.copy(patterns = it.patterns + pat, activePatternId = pat.id) }) }
+    fun duplicateActivePattern() { val pat = _project.value.activePattern ?: return; val copy = pat.copy(id = UUID.randomUUID().toString(), name = "${pat.name} B"); commitEdit({ it.copy(patterns = it.patterns + copy, activePatternId = copy.id) }) }
+    fun clearActiveChannelPattern(channelId: String) { commitEdit({ p -> val pat = p.activePattern ?: return@commitEdit p; p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(stepsByChannel = pat.stepsByChannel - channelId, notesByChannel = pat.notesByChannel - channelId) else it }) }) }
 
-    fun addPattern() {
-        val nextNum = _project.value.patterns.size + 1
-        val pat = Pattern(name = "Pattern $nextNum", lengthSteps = 16)
-        commitEdit({ it.copy(patterns = it.patterns + pat, activePatternId = pat.id) })
-        showToast("Created ${pat.name}")
-    }
-
-    fun duplicateActivePattern() {
-        val pat = _project.value.activePattern ?: return
-        val copy = pat.copy(id = UUID.randomUUID().toString(), name = "${pat.name} B")
-        commitEdit({ it.copy(patterns = it.patterns + copy, activePatternId = copy.id) })
-        showToast("Duplicated pattern")
-    }
-
-    fun clearActiveChannelPattern(channelId: String) {
-        commitEdit({ p ->
-            val pat = p.activePattern ?: return@commitEdit p
-            val updatedPat = pat.copy(
-                stepsByChannel = pat.stepsByChannel - channelId,
-                notesByChannel = pat.notesByChannel - channelId
-            )
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
-        })
-    }
-
-    // --- Piano Roll Editing ---
     fun addOrToggleNote(channelId: String, pitch: Int, startStep: Float, durationSteps: Float = 1f, velocity: Float = 0.85f) {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val existing = pat.notesByChannel[channelId].orEmpty().toMutableList()
-            val matchIdx = existing.indexOfFirst {
-                it.pitch == pitch && startStep >= it.startStep && startStep < it.startStep + it.durationSteps
-            }
-            if (matchIdx >= 0) {
-                existing.removeAt(matchIdx)
-            } else {
-                existing.add(MidiNote(pitch = pitch.coerceIn(28, 88), startStep = startStep, durationSteps = durationSteps, velocity = velocity))
-            }
-            val updatedPat = pat.copy(notesByChannel = pat.notesByChannel + (channelId to existing))
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
+            val list = pat.notesByChannel[channelId].orEmpty().toMutableList()
+            val idx = list.indexOfFirst { it.pitch == pitch && startStep >= it.startStep && startStep < it.startStep + it.durationSteps }
+            if (idx >= 0) list.removeAt(idx) else list.add(MidiNote(pitch = pitch.coerceIn(28, 88), startStep = startStep, durationSteps = durationSteps, velocity = velocity))
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(notesByChannel = pat.notesByChannel + (channelId to list)) else it })
         })
-    }
-
-    fun updateNoteVelocity(channelId: String, noteId: String, velocity: Float) {
-        commitEdit({ p ->
-            val pat = p.activePattern ?: return@commitEdit p
-            val updated = pat.notesByChannel[channelId].orEmpty().map {
-                if (it.id == noteId) it.copy(velocity = velocity.coerceIn(0.15f, 1f)) else it
-            }
-            val updatedPat = pat.copy(notesByChannel = pat.notesByChannel + (channelId to updated))
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
-        }, recordUndo = false)
     }
 
     fun stampChord(channelId: String, rootPitch: Int, startStep: Float, voicing: MusicTheory.ChordVoicing) {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val existing = pat.notesByChannel[channelId].orEmpty().toMutableList()
-            voicing.offsets.forEach { off ->
-                existing.add(MidiNote(pitch = (rootPitch + off).coerceIn(30, 86), startStep = startStep, durationSteps = 3.75f, velocity = 0.78f))
-            }
-            val updatedPat = pat.copy(notesByChannel = pat.notesByChannel + (channelId to existing))
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
+            val list = pat.notesByChannel[channelId].orEmpty().toMutableList()
+            voicing.offsets.forEach { off -> list.add(MidiNote(pitch = (rootPitch + off).coerceIn(30, 86), startStep = startStep, durationSteps = 3.75f, velocity = 0.78f)) }
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(notesByChannel = pat.notesByChannel + (channelId to list)) else it })
         })
         _project.value.channels.find { it.id == channelId }?.let { audioEngine.triggerPreview(it, rootPitch) }
     }
@@ -463,14 +658,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun quantizeChannelNotes(channelId: String) {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val quantized = pat.notesByChannel[channelId].orEmpty().map {
-                it.copy(
-                    startStep = it.startStep.roundToInt().toFloat(),
-                    durationSteps = (it.durationSteps * 2f).roundToInt().coerceAtLeast(1) / 2f
-                )
-            }
-            val updatedPat = pat.copy(notesByChannel = pat.notesByChannel + (channelId to quantized))
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
+            val q = pat.notesByChannel[channelId].orEmpty().map { it.copy(startStep = it.startStep.roundToInt().toFloat(), durationSteps = (it.durationSteps * 2f).roundToInt().coerceAtLeast(1) / 2f) }
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(notesByChannel = pat.notesByChannel + (channelId to q)) else it })
         })
         showToast("Quantized to 1/16 grid")
     }
@@ -478,113 +667,52 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resizeLastNote(channelId: String, noteId: String, deltaSteps: Float) {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val updated = pat.notesByChannel[channelId].orEmpty().map {
-                if (it.id == noteId) it.copy(durationSteps = (it.durationSteps + deltaSteps).coerceIn(0.5f, 8f)) else it
-            }
-            val updatedPat = pat.copy(notesByChannel = pat.notesByChannel + (channelId to updated))
-            p.copy(patterns = p.patterns.map { if (it.id == pat.id) updatedPat else it })
+            val up = pat.notesByChannel[channelId].orEmpty().map { if (it.id == noteId) it.copy(durationSteps = (it.durationSteps + deltaSteps).coerceIn(0.5f, 8f)) else it }
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(notesByChannel = pat.notesByChannel + (channelId to up)) else it })
         })
     }
 
-    // --- Playlist Arrangement ---
     fun addPlaylistClip(trackId: String, startBar: Int, section: SongSection) {
         val pat = _project.value.activePattern ?: return
-        val clip = PlaylistClip(
-            trackId = trackId,
-            patternId = pat.id,
-            startBar = startBar.coerceIn(0, 60),
-            lengthBars = 4,
-            label = "${pat.name} (${section.label})",
-            sectionType = section
-        )
-        commitEdit({ it.copy(playlistClips = it.playlistClips + clip) })
+        commitEdit({ it.copy(playlistClips = it.playlistClips + PlaylistClip(trackId = trackId, patternId = pat.id, startBar = startBar.coerceIn(0, 60), lengthBars = 4, label = "${pat.name} (${section.label})", sectionType = section)) })
     }
-
-    fun moveOrResizeClip(clipId: String, startBarDelta: Int = 0, lengthDelta: Int = 0) {
-        commitEdit({ p ->
-            p.copy(playlistClips = p.playlistClips.map { c ->
-                if (c.id == clipId) {
-                    c.copy(
-                        startBar = (c.startBar + startBarDelta).coerceIn(0, 60),
-                        lengthBars = (c.lengthBars + lengthDelta).coerceIn(1, 16)
-                    )
-                } else c
-            })
-        })
-    }
-
-    fun duplicateClip(clipId: String) {
-        commitEdit({ p ->
-            val src = p.playlistClips.find { it.id == clipId } ?: return@commitEdit p
-            val dup = src.copy(id = UUID.randomUUID().toString(), startBar = src.startBar + src.lengthBars)
-            p.copy(playlistClips = p.playlistClips + dup)
-        })
-    }
-
-    fun removeClip(clipId: String) {
-        commitEdit({ p -> p.copy(playlistClips = p.playlistClips.filterNot { it.id == clipId }) })
-    }
-
-    fun toggleTrackMute(trackId: String) {
-        commitEdit({ p ->
-            p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it })
-        }, recordUndo = false)
-    }
-
-    fun toggleTrackSolo(trackId: String) {
-        commitEdit({ p ->
-            p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(soloed = !it.soloed) else it })
-        }, recordUndo = false)
-    }
-
-    fun addPlaylistTrack() {
-        val next = _project.value.playlistTracks.size + 1
-        val track = PlaylistTrack(name = "Track $next", colorHex = 0xFF38BDF8)
-        commitEdit({ it.copy(playlistTracks = it.playlistTracks + track) })
-    }
-
+    fun moveOrResizeClip(clipId: String, startBarDelta: Int = 0, lengthDelta: Int = 0) { commitEdit({ p -> p.copy(playlistClips = p.playlistClips.map { c -> if (c.id == clipId) c.copy(startBar = (c.startBar + startBarDelta).coerceIn(0, 60), lengthBars = (c.lengthBars + lengthDelta).coerceIn(1, 16)) else c }) }) }
+    fun duplicateClip(clipId: String) { commitEdit({ p -> val s = p.playlistClips.find { it.id == clipId } ?: return@commitEdit p; p.copy(playlistClips = p.playlistClips + s.copy(id = UUID.randomUUID().toString(), startBar = s.startBar + s.lengthBars)) }) }
+    fun removeClip(clipId: String) { commitEdit({ p -> p.copy(playlistClips = p.playlistClips.filterNot { it.id == clipId }) }) }
+    fun toggleTrackMute(trackId: String) { commitEdit({ p -> p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it }) }, recordUndo = false) }
+    fun toggleTrackSolo(trackId: String) { commitEdit({ p -> p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(soloed = !it.soloed) else it }) }, recordUndo = false) }
+    fun addPlaylistTrack() { commitEdit({ it.copy(playlistTracks = it.playlistTracks + PlaylistTrack(name = "Track ${it.playlistTracks.size + 1}", colorHex = 0xFF38BDF8)) }) }
     fun autoArrangeSong() {
         val pat = _project.value.activePattern ?: return
-        val tracks = _project.value.playlistTracks.ifEmpty {
-            listOf(PlaylistTrack(name = "Main", colorHex = 0xFFFF8A2B))
-        }
-        val t0 = tracks.first().id
-        val t1 = tracks.getOrNull(1)?.id ?: t0
-        val newClips = listOf(
+        val tr = _project.value.playlistTracks.ifEmpty { listOf(PlaylistTrack(name = "Main", colorHex = 0xFFFF8A2B)) }
+        val t0 = tr.first().id; val t1 = tr.getOrNull(1)?.id ?: t0
+        commitEdit({ it.copy(playlistTracks = tr, playlistClips = listOf(
             PlaylistClip(trackId = t0, patternId = pat.id, startBar = 0, lengthBars = 4, label = "Intro", sectionType = SongSection.INTRO),
             PlaylistClip(trackId = t0, patternId = pat.id, startBar = 4, lengthBars = 8, label = "Verse 1", sectionType = SongSection.VERSE),
             PlaylistClip(trackId = t1, patternId = pat.id, startBar = 12, lengthBars = 8, label = "Chorus Drop", sectionType = SongSection.CHORUS),
             PlaylistClip(trackId = t0, patternId = pat.id, startBar = 20, lengthBars = 4, label = "Bridge", sectionType = SongSection.BRIDGE),
             PlaylistClip(trackId = t1, patternId = pat.id, startBar = 24, lengthBars = 8, label = "Final Chorus", sectionType = SongSection.CHORUS),
             PlaylistClip(trackId = t0, patternId = pat.id, startBar = 32, lengthBars = 4, label = "Outro", sectionType = SongSection.OUTRO)
-        )
-        commitEdit({ it.copy(playlistTracks = tracks, playlistClips = newClips) })
+        )) })
         showToast("Built 36-bar song structure")
     }
 
-    // --- Favorites ---
-    fun toggleFavoriteSound(type: InstrumentType) {
-        commitEdit({ p ->
-            val next = if (type in p.favoriteSounds) p.favoriteSounds - type else p.favoriteSounds + type
-            p.copy(favoriteSounds = next)
-        }, recordUndo = false)
-    }
+    fun toggleFavoriteSound(type: InstrumentType) { commitEdit({ p -> p.copy(favoriteSounds = if (type in p.favoriteSounds) p.favoriteSounds - type else p.favoriteSounds + type) }, recordUndo = false) }
 
-    // --- CHIZ AI Producer ---
+    // --- CHIZ AI ---
     fun askChizAi(prompt: String) {
         if (prompt.isBlank()) return
         viewModelScope.launch {
             _chizAiState.value = ChizAiUiState.Thinking
             try {
-                val proposal = chizAiService.proposeProjectEdit(_project.value, prompt.trim())
+                val proposal = chizAiService.proposeProjectEdit(_project.value, prompt.trim(), _mixAnalysis.value)
                 prePreviewProject = _project.value
                 _chizAiState.value = ChizAiUiState.ProposalReady(proposal)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "CHIZ AI timed out", e)
-                _chizAiState.value = ChizAiUiState.Error("CHIZ AI timed out. Try a shorter request or use Offline Theory tools below.")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+                _chizAiState.value = ChizAiUiState.Error("CHIZ AI timed out. Try again or use Offline Engine tools below.")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
                 Log.e(TAG, "CHIZ AI failed", e)
                 _chizAiState.value = ChizAiUiState.Error(e.localizedMessage ?: "CHIZ AI could not generate edits right now.")
             }
@@ -592,22 +720,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun runOfflineAction(action: OfflineAction) {
-        val proposal = chizAiService.applyOfflineProducerAction(_project.value, action)
+        val prop = chizAiService.applyOfflineProducerAction(_project.value, action, _mixAnalysis.value)
         prePreviewProject = _project.value
-        _chizAiState.value = ChizAiUiState.ProposalReady(proposal)
+        _chizAiState.value = ChizAiUiState.ProposalReady(prop)
     }
 
     fun previewProposedAiProject(proposal: AiProposal) {
         audioEngine.updateProject(proposal.proposedProject)
+        audioEngine.setLoopSongMode(true)
+        _loopSongMode.value = true
         audioEngine.play()
-        showToast("Previewing CHIZ AI edit")
+        showToast("Previewing proposed edit")
     }
 
     fun acceptAiProposal(proposal: AiProposal) {
         val baseline = prePreviewProject ?: _project.value
-        undoStack.addLast(baseline)
-        redoStack.clear()
-        updateUndoFlags()
+        undoStack.addLast(baseline); redoStack.clear(); updateUndoFlags()
         setProjectDirect(proposal.proposedProject)
         prePreviewProject = null
         _chizAiState.value = ChizAiUiState.Idle
@@ -622,135 +750,79 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Discarded proposal")
     }
 
-    fun clearChizAiError() {
-        _chizAiState.value = ChizAiUiState.Idle
-    }
+    fun clearChizAiError() { _chizAiState.value = ChizAiUiState.Idle }
 
-    // --- Projects Management (Room Private Local Storage) ---
-    fun saveProjectNow() {
-        viewModelScope.launch {
-            repository.saveProject(_project.value, isAutosave = false)
-            showToast("Saved \"${_project.value.name}\"")
-        }
-    }
-
+    // --- Projects Management ---
+    fun saveProjectNow() { viewModelScope.launch { repository.saveProject(_project.value, false); showToast("Saved \"${_project.value.name}\"") } }
     fun createNewProject(preset: GenrePreset, name: String) {
         viewModelScope.launch {
             audioEngine.stop()
             val proj = GenrePresets.createProject(preset, name)
-            repository.saveProject(proj, isAutosave = false)
-            undoStack.clear()
-            redoStack.clear()
-            updateUndoFlags()
+            repository.saveProject(proj, false)
+            undoStack.clear(); redoStack.clear(); updateUndoFlags()
             setProjectDirect(proj)
             showToast("Created ${proj.name}")
         }
     }
-
     fun openProject(id: String) {
         viewModelScope.launch {
             audioEngine.stop()
             val loaded = repository.loadProject(id) ?: return@launch
-            undoStack.clear()
-            redoStack.clear()
-            updateUndoFlags()
+            undoStack.clear(); redoStack.clear(); updateUndoFlags()
             setProjectDirect(loaded)
             showToast("Opened ${loaded.name}")
         }
     }
-
-    fun duplicateProject(id: String) {
-        viewModelScope.launch {
-            repository.duplicateProject(id)
-            showToast("Duplicated project")
-        }
-    }
-
-    fun renameCurrentProject(newName: String) {
-        val trimmed = newName.trim()
-        if (trimmed.isBlank()) return
-        commitEdit({ it.copy(name = trimmed) })
-        saveProjectNow()
-    }
-
+    fun duplicateProject(id: String) { viewModelScope.launch { repository.duplicateProject(id); showToast("Duplicated project") } }
+    fun renameCurrentProject(newName: String) { val t = newName.trim(); if (t.isNotBlank()) { commitEdit({ it.copy(name = t) }); saveProjectNow() } }
     fun deleteProject(id: String) {
         viewModelScope.launch {
             repository.deleteProject(id)
-            if (_project.value.id == id) {
-                val next = repository.loadLatestOrCreateStarter()
-                setProjectDirect(next)
-            }
+            if (_project.value.id == id) setProjectDirect(repository.loadLatestOrCreateStarter())
             showToast("Deleted project")
         }
     }
-
     fun importProjectJson(uri: Uri) {
         viewModelScope.launch {
             runCatching {
-                val text = getApplication<Application>().contentResolver.openInputStream(uri)
-                    ?.bufferedReader()?.readText() ?: error("Empty file")
-                val imported = repository.importJson(text) ?: error("Invalid CM Studio JSON file")
+                val text = getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: error("Empty file")
+                val imported = repository.importJson(text) ?: error("Invalid JSON")
                 setProjectDirect(imported)
                 showToast("Imported \"${imported.name}\"")
-            }.onFailure {
-                showToast("Import failed: ${it.localizedMessage}")
-            }
+            }.onFailure { showToast("Import failed: ${it.localizedMessage}") }
         }
     }
 
-    fun currentProjectJson(): String = DawJsonCodec.encode(_project.value)
-
     // --- Export ---
-    fun exportProjectToUri(uri: Uri, format: ExportFormat, exportSongArrangement: Boolean) {
+    fun exportProjectToUri(uri: Uri, format: ExportFormat, scope: ExportScope) {
         viewModelScope.launch {
             _exportState.value = ExportUiState.Rendering(0f, format)
             try {
-                val bytes = AudioExporter.exportToUri(
-                    context = getApplication(),
-                    uri = uri,
-                    project = _project.value,
-                    format = format,
-                    exportSongArrangement = exportSongArrangement
-                ) { prog ->
-                    _exportState.value = ExportUiState.Rendering(prog, format)
+                val bytes = AudioExporter.exportToUri(getApplication(), uri, _project.value, format, scope) { p ->
+                    _exportState.value = ExportUiState.Rendering(p, format)
                 }
-                _exportState.value = ExportUiState.Done(format, bytes)
+                _exportState.value = ExportUiState.Done(format, scope, bytes)
             } catch (e: Exception) {
                 Log.e(TAG, "Export failed", e)
                 _exportState.value = ExportUiState.Error(e.localizedMessage ?: "Export failed")
             }
         }
     }
-
-    fun resetExportState() {
-        _exportState.value = ExportUiState.Idle
-    }
+    fun resetExportState() { _exportState.value = ExportUiState.Idle }
 
     // --- Reference Audio Analyzer ---
     fun analyzeReferenceAudio(uri: Uri, name: String) {
         viewModelScope.launch {
             _referenceState.value = ReferenceUiState.Analyzing
-            try {
-                val res = ReferenceAudioAnalyzer.analyze(getApplication(), uri, name)
-                _referenceState.value = ReferenceUiState.Ready(res)
-            } catch (e: Exception) {
-                Log.e(TAG, "Reference analysis failed", e)
-                _referenceState.value = ReferenceUiState.Error(e.localizedMessage ?: "Could not analyze audio file.")
-            }
+            try { _referenceState.value = ReferenceUiState.Ready(ReferenceAudioAnalyzer.analyze(getApplication(), uri, name)) }
+            catch (e: Exception) { _referenceState.value = ReferenceUiState.Error(e.localizedMessage ?: "Analysis failed") }
         }
     }
-
-    fun applyReferenceTempo(bpm: Int) {
-        setBpm(bpm)
-        showToast("Set tempo to $bpm BPM from reference")
-    }
-
-    fun resetReferenceState() {
-        _referenceState.value = ReferenceUiState.Idle
-    }
+    fun applyReferenceTempo(bpm: Int) { setBpm(bpm); showToast("Set tempo to $bpm BPM") }
 
     override fun onCleared() {
         super.onCleared()
+        vocalRecorder.stopRecording()
         audioEngine.release()
     }
 }
