@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -81,32 +82,107 @@ fun ChizAiSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var prompt by remember { mutableStateOf("") }
-    val quickPrompts = listOf(
-        "Make my vocals clearer",
-        "Help my voice sit inside this Amapiano beat",
-        "Reduce unwanted background noise",
-        "Make the chorus vocals wider",
-        "Balance my backing vocals",
-        "Help me mix this song professionally",
-        "Make this piano melody more emotional",
-        "Add a professional Amapiano log drum pattern",
-        "Make the drums swing more naturally"
-    )
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = StudioPanel
     ) {
-        Column(
+        ChizAiContent(
+            project = project,
+            aiState = aiState,
+            onAskAi = onAskAi,
+            onRunOfflineAction = onRunOfflineAction,
+            onPreviewProposal = onPreviewProposal,
+            onAcceptProposal = onAcceptProposal,
+            onRejectProposal = onRejectProposal,
+            onClearError = onClearError,
+            onDismiss = onDismiss,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 640.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(bottom = 28.dp)
+        )
+    }
+}
+
+/**
+ * Landscape docked right-side panel keeping the DAW workspace visible and interactive beside CHIZ AI.
+ */
+@Composable
+fun ChizAiSidePanel(
+    project: DawProject,
+    aiState: ChizAiUiState,
+    onAskAi: (String) -> Unit,
+    onRunOfflineAction: (OfflineAction) -> Unit,
+    onPreviewProposal: (AiProposal) -> Unit,
+    onAcceptProposal: (AiProposal) -> Unit,
+    onRejectProposal: () -> Unit,
+    onClearError: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = StudioPanel,
+        shadowElevation = 12.dp,
+        modifier = modifier
+            .width(340.dp)
+            .fillMaxHeight()
+            .border(width = 1.dp, color = ElectricAmber.copy(alpha = 0.45f))
+            .testTag("chiz_ai_side_panel")
+    ) {
+        ChizAiContent(
+            project = project,
+            aiState = aiState,
+            onAskAi = onAskAi,
+            onRunOfflineAction = onRunOfflineAction,
+            onPreviewProposal = onPreviewProposal,
+            onAcceptProposal = onAcceptProposal,
+            onRejectProposal = onRejectProposal,
+            onClearError = onClearError,
+            onDismiss = onDismiss,
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun ChizAiContent(
+    project: DawProject,
+    aiState: ChizAiUiState,
+    onAskAi: (String) -> Unit,
+    onRunOfflineAction: (OfflineAction) -> Unit,
+    onPreviewProposal: (AiProposal) -> Unit,
+    onAcceptProposal: (AiProposal) -> Unit,
+    onRejectProposal: () -> Unit,
+    onClearError: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var prompt by remember { mutableStateOf("") }
+    val quickPrompts = listOf(
+        "Create a soulful Amapiano beat",
+        "Make me a melodic drill melody",
+        "Add a powerful log drum pattern",
+        "Give me emotional piano chords",
+        "Arrange this beat into a complete song",
+        "Make the drums hit harder",
+        "Improve the mixing",
+        "Add a second melody",
+        "Create a bridge",
+        "Make the beat darker",
+        "Change the tempo to 118 BPM",
+        "Make my vocals clearer"
+    )
+
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -336,5 +412,4 @@ fun ChizAiSheet(
                 }
             }
         }
-    }
 }

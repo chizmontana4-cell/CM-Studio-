@@ -18,8 +18,17 @@ class ChannelFxState {
     private var eqLowState = 0f
     private var eqHighState = 0f
     private var compEnv = 0f
-    private var delayBuf = FloatArray((SAMPLE_RATE * 0.65f).toInt())
+    private val delayBuf = FloatArray((SAMPLE_RATE * 0.65f).toInt())
     private var delayIdx = 0
+    private val chorusBuf = FloatArray((SAMPLE_RATE * 0.05f).toInt())
+    private var chorusIdx = 0
+    private var chorusLfoPhase = 0.0
+    private var lastEqLow = 0f
+    private var lastEqMid = 0f
+    private var lastEqHigh = 0f
+    private var gLow = 1f
+    private var gMid = 1f
+    private var gHigh = 1f
 
     fun processSample(
         input: Float,
@@ -36,20 +45,25 @@ class ChannelFxState {
             s = lpState
         }
 
-        // 2. Simple 3-band EQ (shelving low + mid + high split)
+        // 2. 3-band EQ (shelving low + mid + high split, cached pow gains)
         if (fx.eqLow != 0f || fx.eqMid != 0f || fx.eqHigh != 0f) {
+            if (fx.eqLow != lastEqLow || fx.eqMid != lastEqMid || fx.eqHigh != lastEqHigh) {
+                lastEqLow = fx.eqLow
+                lastEqMid = fx.eqMid
+                lastEqHigh = fx.eqHigh
+                gLow = 10f.pow(fx.eqLow / 20f)
+                gMid = 10f.pow(fx.eqMid / 20f)
+                gHigh = 10f.pow(fx.eqHigh / 20f)
+            }
             eqLowState += 0.035f * (s - eqLowState)
             val low = eqLowState
             val high = s - eqHighState
             eqHighState += 0.28f * (s - eqHighState)
             val mid = s - low - high
-            val gLow = 10f.pow(fx.eqLow / 20f)
-            val gMid = 10f.pow(fx.eqMid / 20f)
-            val gHigh = 10f.pow(fx.eqHigh / 20f)
             s = low * gLow + mid * gMid + high * gHigh
         }
 
-        // 3. Soft Waveshaper Distortion
+        // 3. Soft Waveshaper Distortion / Saturation
         if (fx.distortionEnabled && fx.distortionDrive > 0.01f) {
             val drive = 1f + fx.distortionDrive * 5.5f
             s = tanh((s * drive).toDouble()).toFloat() * 0.88f
@@ -78,14 +92,44 @@ class ChannelFxState {
             s += delayed * fx.delayMix * 0.65f
         }
 
-        // 6. Channel Volume + Equal-Power Stereo Pan
-        val leveled = s * fx.volume.coerceIn(0f, 1.3f)
+        // 6. Stereo Chorus (modulated dual-tap L/R delay)
+        var chL = s
+        var chR = s
+        if (fx.chorusEnabled && fx.chorusMix > 0.01f) {
+            chorusBuf[chorusIdx] = s
+            val modL = (0.5 + 0.5 * kotlin.math.sin(chorusLfoPhase)).toFloat()
+            val modR = (0.5 + 0.5 * kotlin.math.sin(chorusLfoPhase + 2.094)).toFloat()
+            val offL = (350 + (modL * 420f)).toInt().coerceIn(20, chorusBuf.size - 2)
+            val offR = (520 + (modR * 440f)).toInt().coerceIn(20, chorusBuf.size - 2)
+            val tapL = chorusBuf[(chorusIdx - offL + chorusBuf.size) % chorusBuf.size]
+            val tapR = chorusBuf[(chorusIdx - offR + chorusBuf.size) % chorusBuf.size]
+            val mix = fx.chorusMix.coerceIn(0f, 1f) * 0.65f
+            chL = s * (1f - mix * 0.4f) + tapL * mix
+            chR = s * (1f - mix * 0.4f) + tapR * mix
+            chorusIdx = (chorusIdx + 1) % chorusBuf.size
+            chorusLfoPhase += (2.0 * PI * 1.15) / SAMPLE_RATE
+            if (chorusLfoPhase >= 2.0 * PI) chorusLfoPhase -= 2.0 * PI
+        }
+
+        // 7. M/S Stereo Width
+        val width = fx.stereoWidth.coerceIn(0f, 2f)
+        if (width != 1f) {
+            val mid = (chL + chR) * 0.5f
+            val side = (chL - chR) * 0.5f * width
+            chL = mid + side
+            chR = mid - side
+        }
+
+        // 8. Channel Volume + Equal-Power Stereo Pan
+        val vol = fx.volume.coerceIn(0f, 1.3f)
         val angle = ((fx.pan.coerceIn(-1f, 1f) + 1f) * 0.25f) * PI.toFloat()
-        val gainL = cos(angle) * sqrt(2f)
-        val gainR = kotlin.math.sin(angle) * sqrt(2f)
-        outStereo[0] += leveled * gainL
-        outStereo[1] += leveled * gainR
-        return abs(leveled)
+        val gainL = cos(angle) * sqrt(2f) * vol
+        val gainR = kotlin.math.sin(angle) * sqrt(2f) * vol
+        val outL = chL * gainL
+        val outR = chR * gainR
+        outStereo[0] += outL
+        outStereo[1] += outR
+        return maxOf(abs(outL), abs(outR))
     }
 
     fun reset() {
@@ -94,6 +138,10 @@ class ChannelFxState {
         eqHighState = 0f
         compEnv = 0f
         delayBuf.fill(0f)
+        delayIdx = 0
+        chorusBuf.fill(0f)
+        chorusIdx = 0
+        chorusLfoPhase = 0.0
     }
 }
 

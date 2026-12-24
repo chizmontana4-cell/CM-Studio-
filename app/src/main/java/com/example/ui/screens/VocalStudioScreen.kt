@@ -791,8 +791,16 @@ private fun ClipEditorCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(clip.label, style = MaterialTheme.typography.labelMedium.copy(color = accent, fontWeight = FontWeight.Bold), maxLines = 1)
-                Text("Bar ${"%.1f".format(clip.startBar + 1f)} • Gain ${(clip.gain * 100).toInt()}%", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp))
+                Text(
+                    if (clip.reversed) "${clip.label} • REV" else clip.label,
+                    style = MaterialTheme.typography.labelMedium.copy(color = accent, fontWeight = FontWeight.Bold),
+                    maxLines = 1
+                )
+                val pitchTxt = if (clip.pitchSemitones > 0) "+${clip.pitchSemitones}st" else "${clip.pitchSemitones}st"
+                Text(
+                    "Bar ${"%.1f".format(clip.startBar + 1f)} • Gain ${(clip.gain * 100).toInt()}% • $pitchTxt • ${"%.2f".format(clip.playbackRate)}x",
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 10.sp)
+                )
             }
             Row {
                 IconButton(onClick = onSplit) {
@@ -809,7 +817,7 @@ private fun ClipEditorCard(
 
         if (take != null && take.waveformPeaks.isNotEmpty()) {
             WaveformCanvas(
-                peaks = take.waveformPeaks,
+                peaks = if (clip.reversed) take.waveformPeaks.asReversed() else take.waveformPeaks,
                 color = accent.copy(alpha = 0.8f),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -839,6 +847,28 @@ private fun ClipEditorCard(
         }
         ClipParamRow("Align", clip.offsetMs.toFloat(), -300f..300f, "${clip.offsetMs} ms") {
             onUpdate(clip.copy(offsetMs = it.toLong()))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SmallToggleChip(
+                label = if (clip.reversed) "⇄ Reversed" else "⇄ Reverse",
+                active = clip.reversed,
+                accent = ElectricAmber,
+                onClick = { onUpdate(clip.copy(reversed = !clip.reversed)) }
+            )
+            Text(
+                text = "Non-destructive clip audio DSP",
+                style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp)
+            )
+        }
+        ClipParamRow("Pitch", clip.pitchSemitones.toFloat(), -12f..12f, if (clip.pitchSemitones > 0) "+${clip.pitchSemitones} st" else "${clip.pitchSemitones} st") {
+            onUpdate(clip.copy(pitchSemitones = it.toInt()))
+        }
+        ClipParamRow("Speed", clip.playbackRate, 0.5f..2.0f, "${"%.2f".format(clip.playbackRate)}x") {
+            onUpdate(clip.copy(playbackRate = it))
         }
     }
 }

@@ -4,6 +4,39 @@ import java.util.UUID
 
 object GenrePresets {
 
+    /**
+     * Creates a genuinely empty DAW project with zero demo channels, zero demo notes,
+     * and zero demo clips — ready for the artist to build from scratch.
+     */
+    fun createEmptyProject(
+        name: String = "Untitled Project",
+        bpm: Int = 112,
+        rootKey: String = "F",
+        scale: ScaleType = ScaleType.MINOR
+    ): DawProject {
+        val cleanName = name.trim().ifBlank { "Untitled Project" }
+        val pat = Pattern(name = "Pattern 1", lengthSteps = 16, swing = 0f)
+        val tr1 = PlaylistTrack(name = "Track 1", colorHex = 0xFFFF8A2B)
+        return DawProject(
+            name = cleanName,
+            genre = GenrePreset.SOULFUL_AMAPIANO,
+            bpm = bpm.coerceIn(55, 200),
+            rootKey = rootKey,
+            scale = scale,
+            channels = emptyList(),
+            patterns = listOf(pat),
+            activePatternId = pat.id,
+            playlistTracks = listOf(tr1),
+            playlistClips = emptyList(),
+            vocalTracks = emptyList(),
+            favoriteSounds = emptySet(),
+            aiHistory = emptyList(),
+            loopEnabled = false,
+            loopStartBar = 0,
+            loopEndBar = 8
+        )
+    }
+
     fun createProject(preset: GenrePreset, customName: String? = null): DawProject {
         val title = customName?.takeIf { it.isNotBlank() } ?: "${preset.title} Session"
         return when (preset) {

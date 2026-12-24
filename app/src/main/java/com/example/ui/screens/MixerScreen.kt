@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -85,126 +86,333 @@ fun MixerScreen(
     onToggleVocalMute: (String) -> Unit = {},
     onToggleVocalSolo: (String) -> Unit = {},
     onOpenVocalStudio: () -> Unit = {},
+    onOpenEffectsRack: () -> Unit = {},
     onAnalyzeMix: () -> Unit = {},
     onOpenChizAi: () -> Unit = {}
 ) {
     val selectedChannel = project.channels.find { it.id == selectedChannelId } ?: project.channels.firstOrNull()
     var selectedBus by remember { mutableStateOf<MixBusType?>(null) }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioObsidian)
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 16.dp)
     ) {
-        // Compact Mixing Console Header Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(StudioPanel)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        val useSplitConsole = maxWidth >= 560.dp
+
+        Column(
+            modifier = Modifier.fillMaxSize()
         ) {
-            Text(
-                text = "CONSOLE • MASTER + 3 BUSES + ${project.channels.size + project.vocalTracks.size} CH",
-                style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary, fontWeight = FontWeight.Bold)
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Surface(
-                    onClick = onAnalyzeMix,
-                    shape = RoundedCornerShape(8.dp),
-                    color = StudioObsidian,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .border(0.75.dp, StudioTeal.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                        .testTag("mixer_analyze_button")
-                ) {
-                    Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Analytics, contentDescription = "Analyze Mix", tint = StudioTeal, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Scan", style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal))
+            // Compact Mixing Console Header Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioPanel)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "CONSOLE • MASTER + 3 BUSES + ${project.channels.size + project.vocalTracks.size} CH",
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary, fontWeight = FontWeight.Bold)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        onClick = onAnalyzeMix,
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioObsidian,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(0.75.dp, StudioTeal.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                            .testTag("mixer_analyze_button")
+                    ) {
+                        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Analytics, contentDescription = "Analyze Mix", tint = StudioTeal, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Scan", style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal))
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenChizAi,
+                        shape = RoundedCornerShape(8.dp),
+                        color = ElectricAmberSoft,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(0.75.dp, ElectricAmber.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                            .testTag("mixer_ai_button")
+                    ) {
+                        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = "AI Mix Assistant", tint = ElectricAmber, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("AI Mix", style = MaterialTheme.typography.labelSmall.copy(color = ElectricAmber, fontWeight = FontWeight.Bold))
+                        }
                     }
                 }
-                Surface(
-                    onClick = onOpenChizAi,
-                    shape = RoundedCornerShape(8.dp),
-                    color = ElectricAmberSoft,
+            }
+
+            if (useSplitConsole) {
+                // True side-by-side landscape console: tall fader desk left + live FX rack right
+                Row(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .border(0.75.dp, ElectricAmber.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                        .testTag("mixer_ai_button")
+                        .weight(1f)
+                        .fillMaxWidth()
                 ) {
-                    Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Mix Assistant", tint = ElectricAmber, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("AI Mix", style = MaterialTheme.typography.labelSmall.copy(color = ElectricAmber, fontWeight = FontWeight.Bold))
+                    Row(
+                        modifier = Modifier
+                            .weight(0.6f)
+                            .fillMaxHeight()
+                            .background(StudioPanel)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MasterStrip(
+                            masterFx = project.masterFx,
+                            peakL = transport.masterPeakL,
+                            peakR = transport.masterPeakR,
+                            isClipping = transport.masterClipping,
+                            onUpdate = onUpdateMasterFx
+                        )
+                        MixBusType.entries.forEach { bus ->
+                            val busSet = project.busSettings[bus] ?: BusSettings()
+                            BusStrip(
+                                bus = bus,
+                                settings = busSet,
+                                peak = transport.busPeaks[bus] ?: 0f,
+                                isSelected = selectedBus == bus,
+                                onSelect = { selectedBus = if (selectedBus == bus) null else bus },
+                                onUpdate = { onUpdateBus(bus, it) }
+                            )
+                        }
+                        project.vocalTracks.forEach { vt ->
+                            VocalChannelStrip(
+                                track = vt,
+                                peak = transport.vocalTrackPeaks[vt.id] ?: 0f,
+                                onSelect = onOpenVocalStudio,
+                                onVolumeChange = { onUpdateVocalVolume(vt.id, it) },
+                                onToggleMute = { onToggleVocalMute(vt.id) },
+                                onToggleSolo = { onToggleVocalSolo(vt.id) }
+                            )
+                        }
+                        project.channels.forEach { ch ->
+                            ChannelStrip(
+                                channel = ch,
+                                peak = transport.channelPeaks[ch.id] ?: 0f,
+                                isSelected = selectedBus == null && ch.id == selectedChannel?.id,
+                                onSelect = {
+                                    selectedBus = null
+                                    onSelectChannel(ch.id)
+                                },
+                                onVolumeChange = { onUpdateChannelFx(ch.id, ch.fx.copy(volume = it)) },
+                                onToggleMute = { onToggleMute(ch.id) },
+                                onToggleSolo = { onToggleSolo(ch.id) }
+                            )
+                        }
+                    }
+
+                    // Divider
+                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(StudioBorder))
+
+                    // Right-hand scrollable Insert FX Inspector
+                    Column(
+                        modifier = Modifier
+                            .weight(0.4f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 12.dp)
+                    ) {
+                        val activeBus = selectedBus
+                        if (activeBus != null) {
+                            val bs = project.busSettings[activeBus] ?: BusSettings()
+                            val accent = Color(activeBus.colorHex)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Default.Tune, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                    Text("${activeBus.label.uppercase()} • BUS FX", style = MaterialTheme.typography.labelMedium.copy(color = TextPrimary, fontWeight = FontWeight.Bold))
+                                }
+                                FxCard(title = "BUS PAN & TONE", accent = accent) {
+                                    FxSliderRow("Pan", bs.pan, -1f..1f, if (bs.pan < -0.05f) "L${(-bs.pan * 100).toInt()}" else if (bs.pan > 0.05f) "R${(bs.pan * 100).toInt()}" else "C") {
+                                        onUpdateBus(activeBus, bs.copy(pan = it))
+                                    }
+                                    FxSliderRow("Low EQ", bs.eqLowDb, -12f..12f, "${bs.eqLowDb.toInt()} dB") {
+                                        onUpdateBus(activeBus, bs.copy(eqLowDb = it))
+                                    }
+                                    FxSliderRow("High EQ", bs.eqHighDb, -12f..12f, "${bs.eqHighDb.toInt()} dB") {
+                                        onUpdateBus(activeBus, bs.copy(eqHighDb = it))
+                                    }
+                                }
+                                FxToggleCard("BUS GLUE COMP", bs.compEnabled, PlayGreen, {
+                                    onUpdateBus(activeBus, bs.copy(compEnabled = it))
+                                }) {
+                                    FxSliderRow("Ratio", bs.compRatio, 1.2f..8f, "${"%.1f".format(bs.compRatio)}:1") {
+                                        onUpdateBus(activeBus, bs.copy(compRatio = it))
+                                    }
+                                }
+                            }
+                        } else if (selectedChannel != null) {
+                            val fx = selectedChannel.fx
+                            val chColor = Color(selectedChannel.colorHex)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${selectedChannel.name.uppercase()} FX",
+                                        style = MaterialTheme.typography.labelMedium.copy(color = chColor, fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        onClick = onOpenEffectsRack,
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = StudioPanel,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .border(0.75.dp, ElectricAmber.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                    ) {
+                                        Text(
+                                            text = "Full FX",
+                                            style = MaterialTheme.typography.labelSmall.copy(color = ElectricAmber, fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                                FxCard(title = "PAN & 3-BAND EQ", accent = chColor) {
+                                    FxSliderRow("Pan", fx.pan, -1f..1f, if (fx.pan < -0.05f) "L${(-fx.pan * 100).toInt()}" else if (fx.pan > 0.05f) "R${(fx.pan * 100).toInt()}" else "C") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(pan = it))
+                                    }
+                                    FxSliderRow("Low", fx.eqLow, -12f..12f, "${fx.eqLow.toInt()}dB") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(eqLow = it))
+                                    }
+                                    FxSliderRow("Mid", fx.eqMid, -12f..12f, "${fx.eqMid.toInt()}dB") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(eqMid = it))
+                                    }
+                                    FxSliderRow("High", fx.eqHigh, -12f..12f, "${fx.eqHigh.toInt()}dB") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(eqHigh = it))
+                                    }
+                                }
+                                FxToggleCard("LOW-PASS FILTER", fx.filterEnabled, StudioTeal, {
+                                    onUpdateChannelFx(selectedChannel.id, fx.copy(filterEnabled = it))
+                                }) {
+                                    FxSliderRow("Cutoff", fx.filterCutoff, 0.08f..1f, "${(fx.filterCutoff * 100).toInt()}%") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(filterCutoff = it))
+                                    }
+                                }
+                                FxToggleCard("REVERB SEND", fx.reverbEnabled, Color(0xFF818CF8), {
+                                    onUpdateChannelFx(selectedChannel.id, fx.copy(reverbEnabled = it))
+                                }) {
+                                    FxSliderRow("Mix", fx.reverbMix, 0f..1f, "${(fx.reverbMix * 100).toInt()}%") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(reverbMix = it))
+                                    }
+                                }
+                                FxToggleCard("SYNC DELAY", fx.delayEnabled, ElectricAmber, {
+                                    onUpdateChannelFx(selectedChannel.id, fx.copy(delayEnabled = it))
+                                }) {
+                                    FxSliderRow("Mix", fx.delayMix, 0f..0.85f, "${(fx.delayMix * 100).toInt()}%") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(delayMix = it))
+                                    }
+                                    FxSliderRow("Time", fx.delayTimeMs.toFloat(), 90f..550f, "${fx.delayTimeMs}ms") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(delayTimeMs = it.toInt()))
+                                    }
+                                }
+                                FxToggleCard("STEREO CHORUS", fx.chorusEnabled, StudioTeal, {
+                                    onUpdateChannelFx(selectedChannel.id, fx.copy(chorusEnabled = it))
+                                }) {
+                                    FxSliderRow("Mix", fx.chorusMix, 0f..1f, "${(fx.chorusMix * 100).toInt()}%") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(chorusMix = it))
+                                    }
+                                }
+                                FxCard(title = "M/S STEREO WIDTH", accent = Color(0xFF38BDF8)) {
+                                    FxSliderRow("Width", fx.stereoWidth, 0f..2f, "${(fx.stereoWidth * 100).toInt()}%") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(stereoWidth = it))
+                                    }
+                                }
+                                FxToggleCard("DRIVE / DISTORT", fx.distortionEnabled, RecordRed, {
+                                    onUpdateChannelFx(selectedChannel.id, fx.copy(distortionEnabled = it))
+                                }) {
+                                    FxSliderRow("Drive", fx.distortionDrive, 0f..1f, "${(fx.distortionDrive * 100).toInt()}%") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(distortionDrive = it))
+                                    }
+                                }
+                                FxToggleCard("COMPRESSOR", fx.compressorEnabled, PlayGreen, {
+                                    onUpdateChannelFx(selectedChannel.id, fx.copy(compressorEnabled = it))
+                                }) {
+                                    FxSliderRow("Ratio", fx.compressorRatio, 0f..1f, "${(1 + fx.compressorRatio * 8).toInt()}:1") {
+                                        onUpdateChannelFx(selectedChannel.id, fx.copy(compressorRatio = it))
+                                    }
+                                }
+                            }
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                                Text("Add an instrument to edit channel inserts.", style = MaterialTheme.typography.bodySmall.copy(color = TextMuted))
+                            }
+                        }
                     }
                 }
-            }
-        }
-
-        // Horizontal Mixer Console Strips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(242.dp)
-                .background(StudioPanel)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Master Strip first
-            MasterStrip(
-                masterFx = project.masterFx,
-                peakL = transport.masterPeakL,
-                peakR = transport.masterPeakR,
-                isClipping = transport.masterClipping,
-                onUpdate = onUpdateMasterFx
-            )
-
-            // 3 Sub-Bus Strips (Instrumental, Vocal, Backing)
-            MixBusType.entries.forEach { bus ->
-                val busSet = project.busSettings[bus] ?: BusSettings()
-                BusStrip(
-                    bus = bus,
-                    settings = busSet,
-                    peak = transport.busPeaks[bus] ?: 0f,
-                    isSelected = selectedBus == bus,
-                    onSelect = { selectedBus = if (selectedBus == bus) null else bus },
-                    onUpdate = { onUpdateBus(bus, it) }
-                )
-            }
-
-            // Vocal Track Strips
-            project.vocalTracks.forEach { vt ->
-                VocalChannelStrip(
-                    track = vt,
-                    peak = transport.vocalTrackPeaks[vt.id] ?: 0f,
-                    onSelect = onOpenVocalStudio,
-                    onVolumeChange = { onUpdateVocalVolume(vt.id, it) },
-                    onToggleMute = { onToggleVocalMute(vt.id) },
-                    onToggleSolo = { onToggleVocalSolo(vt.id) }
-                )
-            }
-
-            // Instrumental Channel Strips
-            project.channels.forEach { ch ->
-                ChannelStrip(
-                    channel = ch,
-                    peak = transport.channelPeaks[ch.id] ?: 0f,
-                    isSelected = selectedBus == null && ch.id == selectedChannel?.id,
-                    onSelect = {
-                        selectedBus = null
-                        onSelectChannel(ch.id)
-                    },
-                    onVolumeChange = { onUpdateChannelFx(ch.id, ch.fx.copy(volume = it)) },
-                    onToggleMute = { onToggleMute(ch.id) },
-                    onToggleSolo = { onToggleSolo(ch.id) }
-                )
-            }
-        }
+            } else {
+                // Portrait fallback stacked console
+                Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(242.dp)
+                            .background(StudioPanel)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MasterStrip(
+                            masterFx = project.masterFx,
+                            peakL = transport.masterPeakL,
+                            peakR = transport.masterPeakR,
+                            isClipping = transport.masterClipping,
+                            onUpdate = onUpdateMasterFx
+                        )
+                        MixBusType.entries.forEach { bus ->
+                            val busSet = project.busSettings[bus] ?: BusSettings()
+                            BusStrip(
+                                bus = bus,
+                                settings = busSet,
+                                peak = transport.busPeaks[bus] ?: 0f,
+                                isSelected = selectedBus == bus,
+                                onSelect = { selectedBus = if (selectedBus == bus) null else bus },
+                                onUpdate = { onUpdateBus(bus, it) }
+                            )
+                        }
+                        project.vocalTracks.forEach { vt ->
+                            VocalChannelStrip(
+                                track = vt,
+                                peak = transport.vocalTrackPeaks[vt.id] ?: 0f,
+                                onSelect = onOpenVocalStudio,
+                                onVolumeChange = { onUpdateVocalVolume(vt.id, it) },
+                                onToggleMute = { onToggleVocalMute(vt.id) },
+                                onToggleSolo = { onToggleVocalSolo(vt.id) }
+                            )
+                        }
+                        project.channels.forEach { ch ->
+                            ChannelStrip(
+                                channel = ch,
+                                peak = transport.channelPeaks[ch.id] ?: 0f,
+                                isSelected = selectedBus == null && ch.id == selectedChannel?.id,
+                                onSelect = {
+                                    selectedBus = null
+                                    onSelectChannel(ch.id)
+                                },
+                                onVolumeChange = { onUpdateChannelFx(ch.id, ch.fx.copy(volume = it)) },
+                                onToggleMute = { onToggleMute(ch.id) },
+                                onToggleSolo = { onToggleSolo(ch.id) }
+                            )
+                        }
+                    }
 
         // Selected Sub-Bus Inspector
         val activeBus = selectedBus
@@ -248,14 +456,34 @@ fun MixerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(Icons.Default.Tune, contentDescription = null, tint = chColor, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = "${selectedChannel.name.uppercase()} • EFFECTS & SYNTH RACK",
-                        style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, tint = chColor, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "${selectedChannel.name.uppercase()} • INSERTS",
+                            style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary)
+                        )
+                    }
+                    Surface(
+                        onClick = onOpenEffectsRack,
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioObsidian,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(0.75.dp, ElectricAmber.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    ) {
+                        Text(
+                            text = "Open FX Rack",
+                            style = MaterialTheme.typography.labelSmall.copy(color = ElectricAmber, fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
 
                 // Pan & 3-Band EQ
@@ -310,6 +538,20 @@ fun MixerScreen(
                     }
                 }
 
+                FxToggleCard("STEREO CHORUS", fx.chorusEnabled, StudioTeal, {
+                    onUpdateChannelFx(selectedChannel.id, fx.copy(chorusEnabled = it))
+                }) {
+                    FxSliderRow("Mix", fx.chorusMix, 0f..1f, "${(fx.chorusMix * 100).toInt()}%") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(chorusMix = it))
+                    }
+                }
+
+                FxCard(title = "M/S STEREO WIDTH", accent = Color(0xFF38BDF8)) {
+                    FxSliderRow("Width", fx.stereoWidth, 0f..2f, "${(fx.stereoWidth * 100).toInt()}%") {
+                        onUpdateChannelFx(selectedChannel.id, fx.copy(stereoWidth = it))
+                    }
+                }
+
                 FxToggleCard("DYNAMICS COMPRESSOR", fx.compressorEnabled, PlayGreen, {
                     onUpdateChannelFx(selectedChannel.id, fx.copy(compressorEnabled = it))
                 }) {
@@ -330,6 +572,9 @@ fun MixerScreen(
                         onUpdateSynthParams(selectedChannel.id, selectedChannel.attackScale, selectedChannel.decayScale, it.toInt())
                     }
                 }
+                }
+            }
+        }
             }
         }
     }
@@ -558,13 +803,22 @@ private fun ChannelStrip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        // Compact insert FX slot indicators
+        val fx = channel.fx
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            InsertBadge("F", fx.filterEnabled, StudioTeal)
+            InsertBadge("R", fx.reverbEnabled, Color(0xFF818CF8))
+            InsertBadge("D", fx.delayEnabled, ElectricAmber)
+            InsertBadge("C", fx.compressorEnabled, PlayGreen)
+        }
         Box(
-            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+            modifier = Modifier.weight(1f).padding(vertical = 4.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
             VuBar(peak = peak, modifier = Modifier.width(12.dp).fillMaxHeight())
         }
-        Text("${(channel.fx.volume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary, fontSize = 9.sp))
+        val panTag = if (fx.pan < -0.05f) "L${(-fx.pan * 100).toInt()}" else if (fx.pan > 0.05f) "R${(fx.pan * 100).toInt()}" else "C"
+        Text("${(fx.volume * 100).toInt()}% • $panTag", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary, fontSize = 8.sp))
         Slider(
             value = channel.fx.volume,
             onValueChange = onVolumeChange,
@@ -693,3 +947,29 @@ private fun FxSliderRow(
         Text(readout, style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary), modifier = Modifier.width(54.dp))
     }
 }
+
+@Composable
+private fun InsertBadge(letter: String, active: Boolean, color: Color) {
+    Box(
+        modifier = Modifier
+            .size(14.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(if (active) color.copy(alpha = 0.25f) else Color(0xFF0E1117))
+            .border(
+                width = 0.75.dp,
+                color = if (active) color else StudioBorder,
+                shape = RoundedCornerShape(3.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = letter,
+            style = MaterialTheme.typography.labelSmall.copy(
+                color = if (active) color else TextMuted,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold
+            )
+        )
+    }
+}
+

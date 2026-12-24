@@ -39,7 +39,9 @@ enum class InstrumentType(
     PAD_ATMOSPHERIC("Atmosphere Pad", SoundCategory.MELODIC, false, 60, 0xFF818CF8, "PAD", "Detuned lush evolving stereo pad"),
     SYNTH_LEAD("Soft Synth Lead", SoundCategory.MELODIC, false, 67, 0xFF22C55E, "SYN", "Expressive melodic lead with smooth attack"),
     STRINGS_ENSEMBLE("Emotional Strings", SoundCategory.MELODIC, false, 60, 0xFFA78BFA, "STR", "Warm bowed string section texture"),
-    GUITAR_PLUCK("Guitar Pluck", SoundCategory.MELODIC, false, 64, 0xFFEAB308, "GTR", "Intimate acoustic-like plucked guitar tone")
+    GUITAR_PLUCK("Guitar Pluck", SoundCategory.MELODIC, false, 64, 0xFFEAB308, "GTR", "Intimate acoustic-like plucked guitar tone"),
+    BELL_SOFT("Afro Bell", SoundCategory.MELODIC, false, 72, 0xFF2DD4BF, "BEL", "Shimmering crystalline bell for hooks & chords"),
+    PLUCK_SYNTH("Melodic Pluck", SoundCategory.MELODIC, false, 65, 0xFFF472B6, "PLK", "Punchy modern afro/drill melodic synth pluck")
 }
 
 enum class GenrePreset(
@@ -94,7 +96,10 @@ data class ChannelFx(
     val distortionDrive: Float = 0.2f,
     val distortionEnabled: Boolean = false,
     val compressorRatio: Float = 0.4f,
-    val compressorEnabled: Boolean = false
+    val compressorEnabled: Boolean = false,
+    val chorusMix: Float = 0.25f,
+    val chorusEnabled: Boolean = false,
+    val stereoWidth: Float = 1.0f
 )
 
 data class StepEvent(
@@ -137,6 +142,8 @@ data class PlaylistTrack(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val colorHex: Long,
+    val volume: Float = 1.0f,
+    val pan: Float = 0f,
     val muted: Boolean = false,
     val soloed: Boolean = false
 )
@@ -191,6 +198,9 @@ data class DawProject(
     val mastering: MasteringSettings = MasteringSettings(),
     val savedVocalPresets: List<SavedVocalPreset> = emptyList(),
     val inputLatencyMs: Int = 0,
+    val loopEnabled: Boolean = false,
+    val loopStartBar: Int = 0,
+    val loopEndBar: Int = 8,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val activePattern: Pattern?
@@ -212,11 +222,13 @@ data class DawProject(
 }
 
 enum class StudioTab(val label: String) {
+    SONG("Playlist"),
     RACK("Rack"),
     KEYS("Keys"),
+    MIX("Mixer"),
+    SOUNDS("Sounds"),
+    INSTRUMENTS("Instr"),
+    EFFECTS("FX"),
     VOCAL("Vocal"),
-    SONG("Song"),
-    MIX("Mix"),
-    MASTER("Master"),
-    SOUNDS("Sounds")
+    MASTER("Master")
 }

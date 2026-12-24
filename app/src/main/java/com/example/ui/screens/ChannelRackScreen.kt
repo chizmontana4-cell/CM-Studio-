@@ -23,17 +23,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -87,11 +91,19 @@ fun ChannelRackScreen(
     onAddPattern: () -> Unit,
     onDuplicatePattern: () -> Unit,
     onVariatePattern: () -> Unit,
-    onSwingChange: (Float) -> Unit
+    onSwingChange: (Float) -> Unit,
+    onSetPatternLength: (Int) -> Unit = {},
+    onSetStepVelocity: (String, Int, Float) -> Unit = { _, _, _ -> },
+    onUpdateChannelVolPan: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onOpenSounds: () -> Unit = {},
+    onOpenChizAi: () -> Unit = {}
 ) {
     val activePattern = project.activePattern
+    val patternSteps = (activePattern?.lengthSteps ?: 16).coerceIn(16, 32)
+    val selectedChannel = project.channels.find { it.id == selectedChannelId } ?: project.channels.firstOrNull()
     val hScroll = rememberScrollState()
     var showAddDialog by remember { mutableStateOf(false) }
+    var velEditMode by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -175,7 +187,47 @@ fun ChannelRackScreen(
                     .height(28.dp)
                     .testTag("swing_slider")
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            // 16 / 32 step expandable pattern toggle
+            Surface(
+                onClick = { onSetPatternLength(if (patternSteps >= 32) 16 else 32) },
+                shape = RoundedCornerShape(6.dp),
+                color = if (patternSteps >= 32) ElectricAmber.copy(alpha = 0.22f) else StudioElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(1.dp, if (patternSteps >= 32) ElectricAmber else StudioBorder, RoundedCornerShape(6.dp))
+                    .testTag("pattern_length_toggle")
+            ) {
+                Text(
+                    text = "${patternSteps}s",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = if (patternSteps >= 32) ElectricAmber else TextSecondary,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            // Velocity edit mode toggle
+            Surface(
+                onClick = { velEditMode = !velEditMode },
+                shape = RoundedCornerShape(6.dp),
+                color = if (velEditMode) StudioTeal.copy(alpha = 0.22f) else StudioElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(1.dp, if (velEditMode) StudioTeal else StudioBorder, RoundedCornerShape(6.dp))
+                    .testTag("velocity_mode_toggle")
+            ) {
+                Text(
+                    text = "VEL",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = if (velEditMode) StudioTeal else TextSecondary,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
             Surface(
                 onClick = { showAddDialog = true },
                 shape = RoundedCornerShape(8.dp),
@@ -186,13 +238,49 @@ fun ChannelRackScreen(
                     .testTag("add_channel_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Add Channel", tint = StudioTeal, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(3.dp))
                     Text("CH", style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal, fontWeight = FontWeight.Bold))
                 }
+            }
+        }
+
+        // Selected Channel Quick Volume & Pan Strip
+        if (selectedChannel != null) {
+            val scColor = Color(selectedChannel.colorHex)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF12161E))
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = selectedChannel.name,
+                    style = MaterialTheme.typography.labelSmall.copy(color = scColor, fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(86.dp)
+                )
+                Text("Vol", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp))
+                Slider(
+                    value = selectedChannel.fx.volume,
+                    onValueChange = { onUpdateChannelVolPan(selectedChannel.id, it, selectedChannel.fx.pan) },
+                    valueRange = 0f..1.2f,
+                    colors = SliderDefaults.colors(thumbColor = scColor, activeTrackColor = scColor),
+                    modifier = Modifier.weight(1f).height(22.dp)
+                )
+                Text("Pan", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp))
+                Slider(
+                    value = selectedChannel.fx.pan,
+                    onValueChange = { onUpdateChannelVolPan(selectedChannel.id, selectedChannel.fx.volume, it) },
+                    valueRange = -1f..1f,
+                    colors = SliderDefaults.colors(thumbColor = StudioTeal, activeTrackColor = StudioTeal),
+                    modifier = Modifier.weight(0.7f).height(22.dp)
+                )
             }
         }
 
@@ -203,8 +291,11 @@ fun ChannelRackScreen(
                 .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(modifier = Modifier.width(134.dp).padding(start = 12.dp)) {
-                Text("CHANNEL RACK", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted))
+            Box(modifier = Modifier.width(136.dp).padding(start = 12.dp)) {
+                Text(
+                    if (velEditMode) "TAP PAD → VEL" else "CHANNEL RACK",
+                    style = MaterialTheme.typography.labelSmall.copy(color = if (velEditMode) StudioTeal else TextMuted)
+                )
             }
             Row(
                 modifier = Modifier
@@ -213,11 +304,11 @@ fun ChannelRackScreen(
                     .padding(end = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                for (step in 0 until 16) {
-                    val isCurrent = transport.isPlaying && transport.currentStep == step
+                for (step in 0 until patternSteps) {
+                    val isCurrent = transport.isPlaying && (transport.currentStep % patternSteps) == step
                     val isBeatStart = step % 4 == 0
                     Box(
-                        modifier = Modifier.width(34.dp),
+                        modifier = Modifier.width(38.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -243,6 +334,56 @@ fun ChannelRackScreen(
             contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            if (project.channels.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 28.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(StudioPanel)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(16.dp))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(36.dp))
+                        Text(
+                            text = "Start Your Beat",
+                            style = MaterialTheme.typography.titleMedium.copy(color = TextPrimary, fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "This project is blank. Add your first drum or instrument, browse sounds, or ask CHIZ AI to produce a groove.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { showAddDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioTeal, contentColor = StudioObsidian),
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("rack_empty_add_channel")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Instrument", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenSounds,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("rack_empty_sounds")
+                            ) {
+                                Text("Sounds", color = TextPrimary)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenChizAi,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("rack_empty_ask_ai")
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ElectricAmber, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Generate with CHIZ AI", color = ElectricAmber)
+                        }
+                    }
+                }
+            }
             items(project.channels, key = { it.id }) { channel ->
                 val chColor = Color(channel.colorHex)
                 val isSelected = channel.id == selectedChannelId
@@ -307,13 +448,13 @@ fun ChannelRackScreen(
                                 )
                             )
                         }
-                        // Mute/Solo mini stack
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        // Mute/Solo mini pair
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(5.dp))
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(4.dp))
                                     .background(if (channel.muted) RecordRed.copy(alpha = 0.28f) else StudioObsidian)
                                     .clickable { onToggleMute(channel.id) },
                                 contentAlignment = Alignment.Center
@@ -322,7 +463,25 @@ fun ChannelRackScreen(
                                     imageVector = if (channel.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                                     contentDescription = "Mute ${channel.name}",
                                     tint = if (channel.muted) RecordRed else TextSecondary,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (channel.soloed) ElectricAmber.copy(alpha = 0.28f) else StudioObsidian)
+                                    .clickable { onToggleSolo(channel.id) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "S",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = if (channel.soloed) ElectricAmber else TextMuted,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 )
                             }
                         }
@@ -388,10 +547,10 @@ fun ChannelRackScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            for (step in 0 until 16) {
+                            for (step in 0 until patternSteps) {
                                 val event = stepsSet[step]
                                 val isActive = event != null
-                                val isCurrent = transport.isPlaying && transport.currentStep == step
+                                val isCurrent = transport.isPlaying && (transport.currentStep % patternSteps) == step
                                 val isBeatGroup = (step / 4) % 2 == 0
                                 val stepBg = when {
                                     isActive && isCurrent -> PlayGreen
@@ -403,7 +562,7 @@ fun ChannelRackScreen(
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
-                                        .width(34.dp)
+                                        .width(38.dp)
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(stepBg)
@@ -416,7 +575,18 @@ fun ChannelRackScreen(
                                             },
                                             shape = RoundedCornerShape(6.dp)
                                         )
-                                        .clickable { onToggleStep(channel.id, step) }
+                                        .clickable {
+                                            if (velEditMode && event != null) {
+                                                val nextVel = when {
+                                                    event.velocity < 0.55f -> 0.75f
+                                                    event.velocity < 0.88f -> 1.0f
+                                                    else -> 0.4f
+                                                }
+                                                onSetStepVelocity(channel.id, step, nextVel)
+                                            } else {
+                                                onToggleStep(channel.id, step)
+                                            }
+                                        }
                                         .testTag("step_${channel.name}_$step"),
                                     contentAlignment = Alignment.BottomCenter
                                 ) {
@@ -426,9 +596,9 @@ fun ChannelRackScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 3.dp, vertical = 3.dp)
-                                                .height((3 + (event.velocity * 5)).dp)
+                                                .height((3 + (event.velocity * 10)).dp)
                                                 .clip(RoundedCornerShape(2.dp))
-                                                .background(Color.White.copy(alpha = 0.45f))
+                                                .background(Color.White.copy(alpha = if (velEditMode) 0.8f else 0.45f))
                                         )
                                     }
                                 }

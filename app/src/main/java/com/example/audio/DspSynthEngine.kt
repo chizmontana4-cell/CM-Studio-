@@ -18,7 +18,9 @@ class Voice(
     val velocity: Float,
     val totalSamples: Int,
     val attackScale: Float = 1f,
-    val decayScale: Float = 1f
+    val decayScale: Float = 1f,
+    val trackGain: Float = 1f,
+    val trackPan: Float = 0f
 ) {
     var age: Int = 0
     var phase: Double = 0.0
@@ -28,7 +30,16 @@ class Voice(
     var filterState2: Float = 0f
     var prevNoise: Float = 0f
     var done: Boolean = false
+    private var stealing: Boolean = false
+    private var stealSamplesLeft: Int = 0
     private val rng = Random(channelId.hashCode() xor totalSamples xor baseFreq.toInt())
+
+    fun beginFastFadeOut(fadeSamples: Int = 128) {
+        if (!stealing) {
+            stealing = true
+            stealSamplesLeft = fadeSamples.coerceAtLeast(16)
+        }
+    }
 
     fun nextSample(): Float {
         if (age >= totalSamples) {
@@ -37,7 +48,9 @@ class Voice(
         }
         val t = age.toFloat() / SAMPLE_RATE.toFloat()
         val dur = totalSamples.toFloat() / SAMPLE_RATE.toFloat()
-        val rel = ((dur - t) / 0.06f).coerceIn(0f, 1f)
+        val rel = ((dur - t) / 0.045f).coerceIn(0f, 1f)
+        // Micro 1.5ms fade-in removes start-of-waveform clicks on tonal instruments
+        val antiClickIn = if (type.isDrum || age >= 64) 1f else (age / 64f)
         val out = when (type) {
             InstrumentType.LOG_DRUM_DEEP -> synthLogDrum(t, dur, punch = 1.0f, warmth = 1.4f)
             InstrumentType.LOG_DRUM_MELODIC -> synthLogDrum(t, dur, punch = 0.85f, warmth = 1.85f)
@@ -59,9 +72,20 @@ class Voice(
             InstrumentType.STRINGS_ENSEMBLE -> synthStrings(t, dur)
             InstrumentType.SYNTH_LEAD -> synthLead(t, rel)
             InstrumentType.GUITAR_PLUCK -> synthGuitar(t, rel)
+            InstrumentType.BELL_SOFT -> synthBell(t, rel)
+            InstrumentType.PLUCK_SYNTH -> synthPluck(t, rel)
+        }
+        var sample = out * velocity * trackGain * antiClickIn
+        if (stealing) {
+            if (stealSamplesLeft <= 0) {
+                done = true
+                return 0f
+            }
+            sample *= (stealSamplesLeft / 128f).coerceIn(0f, 1f)
+            stealSamplesLeft--
         }
         age++
-        return (out * velocity).coerceIn(-1.5f, 1.5f)
+        return sample.coerceIn(-1.5f, 1.5f)
     }
 
     private fun synthLogDrum(t: Float, dur: Float, punch: Float, warmth: Float): Float {
@@ -240,6 +264,33 @@ class Voice(
         val env = (1f - exp(-t * 420f)) * exp(-t * 3.1f / decayScale.coerceAtLeast(0.4f)) * rel
         return pluck * env * 0.5f
     }
+
+    private fun synthBell(t: Float, rel: Float): Float {
+        // FM metallic glass bell with shimmering inharmonic ratio
+        phase += baseFreq.toDouble() / SAMPLE_RATE
+        phase2 += (baseFreq * 2.756).toDouble() / SAMPLE_RATE
+        phase3 += (baseFreq * 5.404).toDouble() / SAMPLE_RATE
+        val mod = sin(phase2 * 2 * PI).toFloat() * exp(-t * 4.5f) * 1.15f
+        val body = sin(phase * 2 * PI + mod).toFloat()
+        val overtone = sin(phase3 * 2 * PI).toFloat() * exp(-t * 9.5f) * 0.22f
+        val attack = (1f - exp(-t * 340f / attackScale.coerceAtLeast(0.4f))).coerceIn(0f, 1f)
+        val env = attack * exp(-t * 2.1f / decayScale.coerceAtLeast(0.4f)) * rel
+        return (body + overtone) * env * 0.38f
+    }
+
+    private fun synthPluck(t: Float, rel: Float): Float {
+        // Modern bright detuned synth pluck with snappy low-pass filter envelope
+        phase += baseFreq.toDouble() / SAMPLE_RATE
+        phase2 += (baseFreq * 1.005).toDouble() / SAMPLE_RATE
+        val saw1 = (2.0 * (phase - kotlin.math.floor(phase)) - 1.0).toFloat()
+        val saw2 = (2.0 * (phase2 - kotlin.math.floor(phase2)) - 1.0).toFloat()
+        val raw = (saw1 + saw2) * 0.4f
+        val alpha = (0.09f + 0.55f * exp(-t * 14f)).coerceIn(0.05f, 0.72f)
+        filterState += alpha * (raw - filterState)
+        val attack = (1f - exp(-t * 300f / attackScale.coerceAtLeast(0.4f))).coerceIn(0f, 1f)
+        val env = attack * exp(-t * 4.2f / decayScale.coerceAtLeast(0.4f)) * rel
+        return filterState * env * 0.62f
+    }
 }
 
 object VoiceFactory {
@@ -251,23 +302,27 @@ object VoiceFactory {
         durationSeconds: Float,
         pitchOffset: Int = 0,
         attackScale: Float = 1f,
-        decayScale: Float = 1f
+        decayScale: Float = 1f,
+        trackGain: Float = 1f,
+        trackPan: Float = 0f
     ): Voice {
         val clampedPitch = (midiPitch + pitchOffset).coerceIn(24, 96)
         val freq = MusicTheory.midiToFreq(clampedPitch.toFloat())
         val durSec = when {
             type.isDrum -> durationSeconds.coerceIn(0.18f, 1.4f)
             type == InstrumentType.LOG_DRUM_DEEP || type == InstrumentType.LOG_DRUM_MELODIC -> durationSeconds.coerceIn(0.28f, 1.6f)
-            else -> durationSeconds.coerceIn(0.2f, 3.8f)
+            else -> durationSeconds.coerceIn(0.2f, 4.2f)
         }
         return Voice(
             channelId = channelId,
             type = type,
             baseFreq = freq,
-            velocity = velocity.coerceIn(0.05f, 1f),
+            velocity = velocity.coerceIn(0.05f, 1.2f),
             totalSamples = (durSec * SAMPLE_RATE).toInt().coerceAtLeast(64),
             attackScale = attackScale,
-            decayScale = decayScale
+            decayScale = decayScale,
+            trackGain = trackGain.coerceIn(0f, 1.5f),
+            trackPan = trackPan.coerceIn(-1f, 1f)
         )
     }
 }

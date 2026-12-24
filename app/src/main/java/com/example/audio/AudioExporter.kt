@@ -64,10 +64,11 @@ object AudioExporter {
             }
         } else emptyMap()
 
-        val voices = mutableListOf<Voice>()
-        val chFxStates = mutableMapOf<String, ChannelFxState>()
-        val vFxStates = mutableMapOf<String, VocalFxState>()
-        val busStates = mutableMapOf<MixBusType, BusProcessorState>()
+        val voices = ArrayList<Voice>(64)
+        val delayedVoices = ArrayList<Pair<Int, Voice>>(32)
+        val chFxStates = HashMap<String, ChannelFxState>(project.channels.size.coerceAtLeast(4))
+        val vFxStates = HashMap<String, VocalFxState>(project.vocalTracks.size.coerceAtLeast(2))
+        val busStates = HashMap<MixBusType, BusProcessorState>(3)
         val masterBus = MasterFxBus()
         val masteringProc = MasteringProcessor()
 
@@ -77,16 +78,29 @@ object AudioExporter {
         val backBus = FloatArray(2)
         val revSend = FloatArray(2)
         val masterPair = FloatArray(2)
-        val perChannelAccum = HashMap<String, Float>()
 
+        val chCount = project.channels.size
+        val chAccum = FloatArray(chCount.coerceAtLeast(1))
+        val chIdToIdx = HashMap<String, Int>(chCount.coerceAtLeast(4))
+        val chFxArr = Array(chCount) { i -> chFxStates.getOrPut(project.channels[i].id) { ChannelFxState() } }
         val anyChSolo = project.channels.any { it.soloed }
+        val chAudible = BooleanArray(chCount) { i ->
+            val ch = project.channels[i]
+            chIdToIdx[ch.id] = i
+            if (anyChSolo) ch.soloed else !ch.muted
+        }
+
         val anyTrSolo = project.playlistTracks.any { it.soloed }
         val anyVocSolo = project.vocalTracks.any { it.soloed }
         val anyBusSolo = project.busSettings.values.any { it.soloed }
+        val instSet = project.busSettings[MixBusType.INSTRUMENTAL] ?: BusSettings()
+        val vocSet = project.busSettings[MixBusType.VOCAL] ?: BusSettings()
+        val backSet = project.busSettings[MixBusType.BACKING] ?: BusSettings()
 
+        val instEndFrame = (totalSteps * samplesPerStep).toInt()
         var lastStep = -1
         for (frame in 0 until totalSamples) {
-            if (includeInst && frame < (totalSteps * samplesPerStep).toInt()) {
+            if (includeInst && frame < instEndFrame) {
                 val step = (frame / samplesPerStep).toInt()
                 if (step != lastStep) {
                     lastStep = step
@@ -94,34 +108,59 @@ object AudioExporter {
                     if (isSong) {
                         val bar = step / 16
                         val stepInBar = step % 16
-                        val activeClips = project.playlistClips.filter { clip ->
-                            val tr = project.playlistTracks.find { it.id == clip.trackId }
-                            val audible = tr != null && if (anyTrSolo) tr.soloed else !tr.muted
-                            audible && bar >= clip.startBar && bar < clip.startBar + clip.lengthBars
-                        }
-                        val seenPat = mutableSetOf<String>()
-                        activeClips.forEach { clip ->
-                            if (seenPat.add(clip.patternId)) {
-                                val cp = project.patterns.find { it.id == clip.patternId } ?: return@forEach
-                                val ps = ((bar - clip.startBar) * 16 + stepInBar) % cp.lengthSteps.coerceAtLeast(1)
-                                enqueueStepVoices(project, cp, ps, secPerStep, voices)
-                            }
+                        val seenTrackPat = HashSet<Long>(8)
+                        for (clip in project.playlistClips) {
+                            if (bar < clip.startBar || bar >= clip.startBar + clip.lengthBars) continue
+                            val tr = project.playlistTracks.firstOrNull { it.id == clip.trackId } ?: continue
+                            val audible = if (anyTrSolo) tr.soloed else !tr.muted
+                            if (!audible) continue
+                            val key = (clip.trackId.hashCode().toLong() shl 32) or (clip.patternId.hashCode().toLong() and 0xFFFFFFFFL)
+                            if (!seenTrackPat.add(key)) continue
+                            val cp = project.patterns.firstOrNull { it.id == clip.patternId } ?: continue
+                            val ps = ((bar - clip.startBar) * 16 + stepInBar) % cp.lengthSteps.coerceAtLeast(1)
+                            val swingDelay = if (stepInBar % 2 == 1) (cp.swing * 0.45f * samplesPerStep).toInt() else 0
+                            enqueueStepVoices(project, cp, ps, samplesPerStep, secPerStep, swingDelay, tr.volume, voices, delayedVoices)
                         }
                     } else if (pat != null) {
-                        enqueueStepVoices(project, pat, step % pat.lengthSteps.coerceAtLeast(1), secPerStep, voices)
+                        val ps = step % pat.lengthSteps.coerceAtLeast(1)
+                        val swingDelay = if (ps % 2 == 1) (pat.swing * 0.45f * samplesPerStep).toInt() else 0
+                        enqueueStepVoices(project, pat, ps, samplesPerStep, secPerStep, swingDelay, 1f, voices, delayedVoices)
                     }
                     if (step % 4 == 0) onProgress((frame.toFloat() / totalSamples).coerceIn(0f, 0.96f))
                 }
             }
 
-            perChannelAccum.clear()
+            if (delayedVoices.isNotEmpty()) {
+                var di = delayedVoices.size - 1
+                while (di >= 0) {
+                    val (d, v) = delayedVoices[di]
+                    if (d <= 1) {
+                        voices.add(v)
+                        val last = delayedVoices.size - 1
+                        delayedVoices[di] = delayedVoices[last]
+                        delayedVoices.removeAt(last)
+                    } else {
+                        delayedVoices[di] = (d - 1) to v
+                    }
+                    di--
+                }
+            }
+
+            for (i in 0 until chCount) chAccum[i] = 0f
             if (includeInst) {
-                val it = voices.iterator()
-                while (it.hasNext()) {
-                    val v = it.next()
+                var vi = voices.size - 1
+                while (vi >= 0) {
+                    val v = voices[vi]
                     val s = v.nextSample()
-                    if (v.done) it.remove()
-                    else perChannelAccum[v.channelId] = (perChannelAccum[v.channelId] ?: 0f) + s
+                    if (v.done) {
+                        val last = voices.size - 1
+                        voices[vi] = voices[last]
+                        voices.removeAt(last)
+                    } else {
+                        val idx = chIdToIdx[v.channelId]
+                        if (idx != null) chAccum[idx] += s
+                    }
+                    vi--
                 }
             }
 
@@ -131,13 +170,12 @@ object AudioExporter {
             revSend[0] = 0f; revSend[1] = 0f
 
             if (includeInst) {
-                for (ch in project.channels) {
-                    val raw = perChannelAccum[ch.id] ?: continue
-                    val audible = if (anyChSolo) ch.soloed else !ch.muted
-                    if (!audible) continue
-                    val st = chFxStates.getOrPut(ch.id) { ChannelFxState() }
+                for (i in 0 until chCount) {
+                    val raw = chAccum[i]
+                    if (raw == 0f || !chAudible[i]) continue
+                    val ch = project.channels[i]
                     channelPair[0] = 0f; channelPair[1] = 0f
-                    st.processSample(raw, ch.fx, channelPair)
+                    chFxArr[i].processSample(raw, ch.fx, channelPair)
                     instBus[0] += channelPair[0]
                     instBus[1] += channelPair[1]
                     if (ch.fx.reverbEnabled && ch.fx.reverbMix > 0.01f) {
@@ -152,7 +190,7 @@ object AudioExporter {
                 for (vt in project.vocalTracks) {
                     val audible = if (anyVocSolo) vt.soloed else !vt.muted
                     if (!audible) continue
-                    var rawL = 0f; var rawR = 0f
+                    channelPair[0] = 0f; channelPair[1] = 0f
                     for (clip in vt.clips) {
                         val take = vt.takes.find { it.id == clip.takeId } ?: continue
                         val pcm = loadedWavs[take.filePath] ?: continue
@@ -160,19 +198,22 @@ object AudioExporter {
                         val relMs = playPosMs - clipStartMs
                         val effEndMs = if (clip.trimEndMs > clip.trimStartMs) clip.trimEndMs else take.durationMs
                         val effDurMs = (effEndMs - clip.trimStartMs).coerceAtLeast(0L)
-                        if (relMs >= 0.0 && relMs < effDurMs) {
-                            val idx = (((relMs + clip.trimStartMs) / 1000.0) * pcm.sampleRate).toInt()
-                            if (idx in pcm.samplesMonoOrL.indices) {
-                                var fade = 1f
-                                if (clip.fadeInMs > 0 && relMs < clip.fadeInMs) fade *= (relMs / clip.fadeInMs).toFloat().coerceIn(0f, 1f)
-                                val rem = effDurMs - relMs
-                                if (clip.fadeOutMs > 0 && rem < clip.fadeOutMs) fade *= (rem / clip.fadeOutMs).toFloat().coerceIn(0f, 1f)
-                                val g = clip.gain * fade
-                                rawL += pcm.samplesMonoOrL[idx] * g
-                                rawR += pcm.samplesR[idx] * g
-                            }
-                        }
+                        VocalClipSampler.accumulateClipSample(
+                            pcm = pcm,
+                            relMs = relMs,
+                            trimStartMs = clip.trimStartMs,
+                            effDurMs = effDurMs,
+                            fadeInMs = clip.fadeInMs,
+                            fadeOutMs = clip.fadeOutMs,
+                            gain = clip.gain,
+                            reversed = clip.reversed,
+                            pitchSemitones = clip.pitchSemitones,
+                            playbackRate = clip.playbackRate,
+                            outLR = channelPair
+                        )
                     }
+                    val rawL = channelPair[0]
+                    val rawR = channelPair[1]
                     if (rawL != 0f || rawR != 0f) {
                         val vfx = vFxStates.getOrPut(vt.id) { VocalFxState() }
                         val target = when (vt.bus) {
@@ -185,9 +226,6 @@ object AudioExporter {
                 }
             }
 
-            val instSet = project.busSettings[MixBusType.INSTRUMENTAL] ?: BusSettings()
-            val vocSet = project.busSettings[MixBusType.VOCAL] ?: BusSettings()
-            val backSet = project.busSettings[MixBusType.BACKING] ?: BusSettings()
             if (!anyBusSolo || instSet.soloed) busStates.getOrPut(MixBusType.INSTRUMENTAL) { BusProcessorState() }.processInPlace(instBus, instSet)
             else { instBus[0] = 0f; instBus[1] = 0f }
             if (!anyBusSolo || vocSet.soloed) busStates.getOrPut(MixBusType.VOCAL) { BusProcessorState() }.processInPlace(vocBus, vocSet)
@@ -227,40 +265,46 @@ object AudioExporter {
         project: DawProject,
         pattern: com.example.data.model.Pattern,
         stepIdx: Int,
+        samplesPerStep: Double,
         secPerStep: Float,
-        voices: MutableList<Voice>
+        swingDelaySamples: Int,
+        trackGain: Float,
+        voices: MutableList<Voice>,
+        delayedVoices: MutableList<Pair<Int, Voice>>
     ) {
         project.channels.forEach { ch ->
             pattern.stepsByChannel[ch.id]?.forEach { st ->
                 if (st.stepIndex == stepIdx) {
-                    voices.add(
-                        VoiceFactory.create(
-                            channelId = ch.id,
-                            type = ch.instrumentType,
-                            midiPitch = ch.instrumentType.defaultPitch + st.pitchOffset,
-                            velocity = st.velocity,
-                            durationSeconds = if (ch.instrumentType.isDrum) 0.55f else secPerStep * 1.4f,
-                            pitchOffset = ch.pitchSemitones,
-                            attackScale = ch.attackScale,
-                            decayScale = ch.decayScale
-                        )
+                    val v = VoiceFactory.create(
+                        channelId = ch.id,
+                        type = ch.instrumentType,
+                        midiPitch = ch.instrumentType.defaultPitch + st.pitchOffset,
+                        velocity = st.velocity,
+                        durationSeconds = if (ch.instrumentType.isDrum) 0.55f else secPerStep * 1.4f,
+                        pitchOffset = ch.pitchSemitones,
+                        attackScale = ch.attackScale,
+                        decayScale = ch.decayScale,
+                        trackGain = trackGain
                     )
+                    if (swingDelaySamples > 8) delayedVoices.add(swingDelaySamples to v) else voices.add(v)
                 }
             }
             pattern.notesByChannel[ch.id]?.forEach { note ->
                 if (note.startStep >= stepIdx && note.startStep < stepIdx + 1f) {
-                    voices.add(
-                        VoiceFactory.create(
-                            channelId = ch.id,
-                            type = ch.instrumentType,
-                            midiPitch = note.pitch,
-                            velocity = note.velocity,
-                            durationSeconds = (note.durationSteps * secPerStep).coerceAtLeast(0.18f),
-                            pitchOffset = ch.pitchSemitones,
-                            attackScale = ch.attackScale,
-                            decayScale = ch.decayScale
-                        )
+                    val fracDelay = ((note.startStep - stepIdx) * samplesPerStep).toInt()
+                    val totalDelay = (fracDelay + swingDelaySamples).coerceAtLeast(0)
+                    val v = VoiceFactory.create(
+                        channelId = ch.id,
+                        type = ch.instrumentType,
+                        midiPitch = note.pitch,
+                        velocity = note.velocity,
+                        durationSeconds = (note.durationSteps * secPerStep).coerceAtLeast(0.18f),
+                        pitchOffset = ch.pitchSemitones,
+                        attackScale = ch.attackScale,
+                        decayScale = ch.decayScale,
+                        trackGain = trackGain
                     )
+                    if (totalDelay > 8) delayedVoices.add(totalDelay to v) else voices.add(v)
                 }
             }
         }
@@ -474,10 +518,16 @@ object AudioExporter {
             val events = mutableListOf<MidiEvent>()
             val patternList = if (exportSongArrangement && project.playlistClips.isNotEmpty()) {
                 val maxBar = project.totalBars
-                (0 until maxBar).mapNotNull { bar ->
-                    val clip = project.playlistClips.find { bar >= it.startBar && bar < it.startBar + it.lengthBars }
-                    val pat = clip?.let { c -> project.patterns.find { it.id == c.patternId } }
-                    pat?.let { bar * 16 to it }
+                val anyTrSolo = project.playlistTracks.any { it.soloed }
+                (0 until maxBar).flatMap { bar ->
+                    val seen = mutableSetOf<String>()
+                    project.playlistClips.mapNotNull { clip ->
+                        if (bar < clip.startBar || bar >= clip.startBar + clip.lengthBars) return@mapNotNull null
+                        val tr = project.playlistTracks.firstOrNull { it.id == clip.trackId } ?: return@mapNotNull null
+                        val audible = if (anyTrSolo) tr.soloed else !tr.muted
+                        if (!audible || !seen.add(clip.patternId)) return@mapNotNull null
+                        project.patterns.firstOrNull { it.id == clip.patternId }?.let { bar * 16 to it }
+                    }
                 }
             } else listOfNotNull(project.activePattern?.let { 0 to it })
 

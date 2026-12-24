@@ -93,10 +93,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val transport: StateFlow<TransportSnapshot> = audioEngine.transportState
     val recorderMeter: StateFlow<RecordingMeterState> = vocalRecorder.meter
 
-    private val _project = MutableStateFlow(GenrePresets.createProject(GenrePreset.SOULFUL_AMAPIANO, "Midnight Log Drum"))
+    private val _project = MutableStateFlow(GenrePresets.createEmptyProject("My First Project"))
     val project: StateFlow<DawProject> = _project.asStateFlow()
 
-    private val _activeTab = MutableStateFlow(StudioTab.RACK)
+    private val _activeTab = MutableStateFlow(StudioTab.SONG)
     val activeTab: StateFlow<StudioTab> = _activeTab.asStateFlow()
 
     private val _selectedChannelId = MutableStateFlow<String?>(null)
@@ -164,22 +164,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     init {
         refreshInputDevices()
         viewModelScope.launch {
-            val loaded = repository.loadLatestOrCreateStarter()
-            setProjectDirect(loaded)
+            val loaded = repository.loadOrCreateEmpty()
+            setProjectDirect(loaded, fullReset = true)
         }
     }
 
-    private fun setProjectDirect(p: DawProject) {
+    private fun setProjectDirect(p: DawProject, fullReset: Boolean = false) {
         _project.value = p
-        audioEngine.updateProject(p)
-        p.vocalTracks.flatMap { it.takes }.forEach { audioEngine.preloadTake(it.filePath) }
-        if (_selectedChannelId.value == null || p.channels.none { it.id == _selectedChannelId.value }) {
+        if (fullReset) {
+            audioEngine.resetForNewProject(p)
+            _loopSongMode.value = false
+            _isRecording.value = false
+            _mixAnalysis.value = null
+            _chizAiState.value = ChizAiUiState.Idle
             _selectedChannelId.value = p.channels.firstOrNull { !it.instrumentType.isDrum }?.id
                 ?: p.channels.firstOrNull()?.id
-        }
-        if (_selectedVocalTrackId.value == null || p.vocalTracks.none { it.id == _selectedVocalTrackId.value }) {
             _selectedVocalTrackId.value = p.vocalTracks.firstOrNull()?.id
+        } else {
+            audioEngine.updateProject(p)
+            if (_selectedChannelId.value == null || p.channels.none { it.id == _selectedChannelId.value }) {
+                _selectedChannelId.value = p.channels.firstOrNull { !it.instrumentType.isDrum }?.id
+                    ?: p.channels.firstOrNull()?.id
+            }
+            if (_selectedVocalTrackId.value == null || p.vocalTracks.none { it.id == _selectedVocalTrackId.value }) {
+                _selectedVocalTrackId.value = p.vocalTracks.firstOrNull()?.id
+            }
         }
+        p.vocalTracks.flatMap { it.takes }.forEach { audioEngine.preloadTake(it.filePath) }
     }
 
     private fun commitEdit(transform: (DawProject) -> DawProject, recordUndo: Boolean = true) {
@@ -229,14 +240,58 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopPlayback() {
-        if (recorderMeter.value.isRecording) stopVocalRecording()
+        if (recorderMeter.value.isRecording || recorderMeter.value.countInBeatsLeft > 0) stopVocalRecording()
         audioEngine.stop()
         _isRecording.value = false
     }
 
     fun toggleRecord() {
-        _isRecording.value = !_isRecording.value
-        if (_isRecording.value && !transport.value.isPlaying) audioEngine.play()
+        toggleUnifiedRecord(hasMicPermission = false)
+    }
+
+    /**
+     * Unified recording workflow shared between the main studio Record button and Vocal Studio:
+     * captures real PCM WAV microphone audio when permitted AND arms MIDI/drum pad overdub.
+     */
+    fun toggleUnifiedRecord(hasMicPermission: Boolean) {
+        val activelyRecording = _isRecording.value ||
+            recorderMeter.value.isRecording ||
+            recorderMeter.value.countInBeatsLeft > 0
+        if (activelyRecording) {
+            if (recorderMeter.value.isRecording || recorderMeter.value.countInBeatsLeft > 0) {
+                stopVocalRecording()
+            }
+            _isRecording.value = false
+            showToast("Recording stopped")
+            return
+        }
+
+        _isRecording.value = true
+        if (hasMicPermission) {
+            startVocalRecording()
+            showToast("Recording audio & MIDI armed")
+        } else {
+            if (!transport.value.isPlaying) {
+                audioEngine.updateProject(_project.value)
+                audioEngine.play()
+            }
+            showToast("MIDI overdub armed — grant mic access to record vocals")
+        }
+    }
+
+    fun rewindBars(deltaBars: Int = 2) {
+        val target = computeRewindBar(transport.value.currentBar, deltaBars)
+        audioEngine.setLoopSongMode(true)
+        _loopSongMode.value = true
+        audioEngine.seekToBar(target)
+    }
+
+    fun fastForwardBars(deltaBars: Int = 2) {
+        val maxBar = (_project.value.totalBars + 4).coerceAtLeast(16)
+        val target = computeFastForwardBar(transport.value.currentBar, deltaBars, maxBar)
+        audioEngine.setLoopSongMode(true)
+        _loopSongMode.value = true
+        audioEngine.seekToBar(target)
     }
 
     fun toggleLoopMode() {
@@ -254,6 +309,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun cycleTimeSignature() { commitEdit({ it.copy(timeSignatureNum = when (it.timeSignatureNum) { 4 -> 3; 3 -> 6; else -> 4 }) }) }
     fun setKeyAndScale(rootKey: String, scale: ScaleType) { commitEdit({ it.copy(rootKey = rootKey, scale = scale) }) }
     fun setInputLatencyMs(ms: Int) { commitEdit({ it.copy(inputLatencyMs = ms.coerceIn(-250, 250)) }, recordUndo = false) }
+    fun seekToBar(bar: Int) {
+        audioEngine.setLoopSongMode(true)
+        _loopSongMode.value = true
+        audioEngine.seekToBar(bar.coerceAtLeast(0))
+        showToast("Playhead moved to Bar ${bar + 1}")
+    }
+    fun setLoopRegion(enabled: Boolean, startBar: Int, endBar: Int) {
+        val s = startBar.coerceIn(0, 60)
+        val e = endBar.coerceIn(s + 1, 64)
+        commitEdit({ it.copy(loopEnabled = enabled, loopStartBar = s, loopEndBar = e) }, recordUndo = false)
+        if (enabled) {
+            audioEngine.setLoopSongMode(true)
+            _loopSongMode.value = true
+        }
+    }
 
     fun detectProjectScale() {
         val pat = _project.value.activePattern ?: return
@@ -392,6 +462,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         activeRecordingJob?.cancel()
         vocalRecorder.setCountInBeats(0)
         vocalRecorder.stopRecording()
+        _isRecording.value = false
         audioEngine.pause()
     }
 
@@ -566,6 +637,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Triggers a real velocity-sensitive drum pad hit, auto-adding the drum channel if missing,
+     * and recording the hit into the active pattern when recording is armed.
+     */
+    fun triggerDrumPad(type: InstrumentType, velocity: Float = 0.9f) {
+        val vel = velocity.coerceIn(0.2f, 1.0f)
+        val existing = _project.value.channels.firstOrNull { it.instrumentType == type }
+        val channel = existing ?: Channel(name = type.displayName, instrumentType = type).also { created ->
+            commitEdit({ it.copy(channels = it.channels + created) })
+        }
+        _selectedChannelId.value = channel.id
+        audioEngine.triggerPreview(channel, null, vel)
+        if (_isRecording.value && transport.value.isPlaying) {
+            setStep(channel.id, transport.value.currentStep, true, vel)
+        }
+    }
+
     fun auditionInstrument(type: InstrumentType) { audioEngine.triggerInstrumentAudition(type) }
 
     fun addChannel(type: InstrumentType, customName: String? = null) {
@@ -630,6 +718,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Generated groove variation")
     }
 
+    fun setStepVelocity(channelId: String, stepIndex: Int, velocity: Float) {
+        commitEdit({ p ->
+            val pat = p.activePattern ?: return@commitEdit p
+            val cur = pat.stepsByChannel[channelId].orEmpty().map {
+                if (it.stepIndex == stepIndex) it.copy(velocity = velocity.coerceIn(0.15f, 1f)) else it
+            }
+            val up = pat.copy(stepsByChannel = pat.stepsByChannel + (channelId to cur))
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) up else it })
+        }, recordUndo = false)
+    }
+
+    fun setActivePatternLength(steps: Int) {
+        val clamped = if (steps >= 32) 32 else 16
+        commitEdit({ p ->
+            val pat = p.activePattern ?: return@commitEdit p
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(lengthSteps = clamped) else it })
+        })
+        showToast("Pattern length: $clamped steps")
+    }
+
     fun selectPattern(patternId: String) { commitEdit({ it.copy(activePatternId = patternId) }, recordUndo = false) }
     fun addPattern() { val pat = Pattern(name = "Pattern ${_project.value.patterns.size + 1}"); commitEdit({ it.copy(patterns = it.patterns + pat, activePatternId = pat.id) }) }
     fun duplicateActivePattern() { val pat = _project.value.activePattern ?: return; val copy = pat.copy(id = UUID.randomUUID().toString(), name = "${pat.name} B"); commitEdit({ it.copy(patterns = it.patterns + copy, activePatternId = copy.id) }) }
@@ -667,9 +775,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resizeLastNote(channelId: String, noteId: String, deltaSteps: Float) {
         commitEdit({ p ->
             val pat = p.activePattern ?: return@commitEdit p
-            val up = pat.notesByChannel[channelId].orEmpty().map { if (it.id == noteId) it.copy(durationSteps = (it.durationSteps + deltaSteps).coerceIn(0.5f, 8f)) else it }
+            val up = pat.notesByChannel[channelId].orEmpty().map { if (it.id == noteId) it.copy(durationSteps = (it.durationSteps + deltaSteps).coerceIn(0.25f, 16f)) else it }
             p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(notesByChannel = pat.notesByChannel + (channelId to up)) else it })
         })
+    }
+
+    fun moveMidiNote(channelId: String, noteId: String, pitchDelta: Int, startStepDelta: Float) {
+        commitEdit({ p ->
+            val pat = p.activePattern ?: return@commitEdit p
+            val maxStart = (pat.lengthSteps - 0.5f).coerceAtLeast(1f)
+            val up = pat.notesByChannel[channelId].orEmpty().map {
+                if (it.id == noteId) it.copy(
+                    pitch = (it.pitch + pitchDelta).coerceIn(28, 88),
+                    startStep = (it.startStep + startStepDelta).coerceIn(0f, maxStart)
+                ) else it
+            }
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(notesByChannel = pat.notesByChannel + (channelId to up)) else it })
+        })
+    }
+
+    fun setNoteVelocity(channelId: String, noteId: String, velocity: Float) {
+        commitEdit({ p ->
+            val pat = p.activePattern ?: return@commitEdit p
+            val up = pat.notesByChannel[channelId].orEmpty().map {
+                if (it.id == noteId) it.copy(velocity = velocity.coerceIn(0.15f, 1f)) else it
+            }
+            p.copy(patterns = p.patterns.map { if (it.id == pat.id) pat.copy(notesByChannel = pat.notesByChannel + (channelId to up)) else it })
+        }, recordUndo = false)
+    }
+
+    fun duplicateMidiNote(channelId: String, noteId: String) {
+        commitEdit({ p -> applyDuplicateMidiNote(p, channelId, noteId) })
+        showToast("Duplicated note")
     }
 
     fun addPlaylistClip(trackId: String, startBar: Int, section: SongSection) {
@@ -677,11 +814,154 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         commitEdit({ it.copy(playlistClips = it.playlistClips + PlaylistClip(trackId = trackId, patternId = pat.id, startBar = startBar.coerceIn(0, 60), lengthBars = 4, label = "${pat.name} (${section.label})", sectionType = section)) })
     }
     fun moveOrResizeClip(clipId: String, startBarDelta: Int = 0, lengthDelta: Int = 0) { commitEdit({ p -> p.copy(playlistClips = p.playlistClips.map { c -> if (c.id == clipId) c.copy(startBar = (c.startBar + startBarDelta).coerceIn(0, 60), lengthBars = (c.lengthBars + lengthDelta).coerceIn(1, 16)) else c }) }) }
+    fun moveClipToTrack(clipId: String, targetTrackId: String) {
+        commitEdit({ p -> applyMoveClipToTrack(p, clipId, targetTrackId) })
+        showToast("Moved clip to track")
+    }
+    fun splitPlaylistClip(clipId: String) {
+        commitEdit({ p ->
+            val src = p.playlistClips.find { it.id == clipId } ?: return@commitEdit p
+            if (src.lengthBars < 2) return@commitEdit p
+            val half = src.lengthBars / 2
+            val first = src.copy(lengthBars = half, label = "${src.label} A")
+            val second = src.copy(id = UUID.randomUUID().toString(), startBar = src.startBar + half, lengthBars = src.lengthBars - half, label = "${src.label} B")
+            p.copy(playlistClips = p.playlistClips.flatMap { if (it.id == clipId) listOf(first, second) else listOf(it) })
+        })
+        showToast("Split clip in Playlist")
+    }
     fun duplicateClip(clipId: String) { commitEdit({ p -> val s = p.playlistClips.find { it.id == clipId } ?: return@commitEdit p; p.copy(playlistClips = p.playlistClips + s.copy(id = UUID.randomUUID().toString(), startBar = s.startBar + s.lengthBars)) }) }
     fun removeClip(clipId: String) { commitEdit({ p -> p.copy(playlistClips = p.playlistClips.filterNot { it.id == clipId }) }) }
     fun toggleTrackMute(trackId: String) { commitEdit({ p -> p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it }) }, recordUndo = false) }
     fun toggleTrackSolo(trackId: String) { commitEdit({ p -> p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(soloed = !it.soloed) else it }) }, recordUndo = false) }
+    fun renamePlaylistTrack(trackId: String, newName: String) {
+        val t = newName.trim().ifBlank { return }
+        commitEdit({ p -> p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(name = t) else it }) })
+    }
+    fun setPlaylistTrackVolume(trackId: String, volume: Float) {
+        commitEdit({ p -> p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(volume = volume.coerceIn(0f, 1.3f)) else it }) }, recordUndo = false)
+    }
+    fun setPlaylistTrackPan(trackId: String, pan: Float) {
+        commitEdit({ p -> p.copy(playlistTracks = p.playlistTracks.map { if (it.id == trackId) it.copy(pan = pan.coerceIn(-1f, 1f)) else it }) }, recordUndo = false)
+    }
+    fun removePlaylistTrack(trackId: String) {
+        if (_project.value.playlistTracks.size <= 1) {
+            showToast("At least one track must remain")
+            return
+        }
+        commitEdit({ p -> applyRemovePlaylistTrack(p, trackId) })
+        showToast("Deleted playlist track")
+    }
+    private var clipboardClip: PlaylistClip? = null
+    fun copyPlaylistClip(clipId: String) {
+        clipboardClip = _project.value.playlistClips.find { it.id == clipId }
+        if (clipboardClip != null) showToast("Copied clip \"${clipboardClip!!.label}\"")
+    }
+    fun pastePlaylistClip(trackId: String, startBar: Int) {
+        val src = clipboardClip ?: run {
+            showToast("Copy a clip first to paste")
+            return
+        }
+        val pasted = src.copy(id = UUID.randomUUID().toString(), trackId = trackId, startBar = startBar.coerceIn(0, 60))
+        commitEdit({ it.copy(playlistClips = it.playlistClips + pasted) })
+        showToast("Pasted \"${pasted.label}\" at Bar ${pasted.startBar + 1}")
+    }
     fun addPlaylistTrack() { commitEdit({ it.copy(playlistTracks = it.playlistTracks + PlaylistTrack(name = "Track ${it.playlistTracks.size + 1}", colorHex = 0xFF38BDF8)) }) }
+
+    companion object {
+        internal fun computeRewindBar(currentBar: Int, deltaBars: Int = 2): Int =
+            (currentBar - deltaBars.coerceAtLeast(1)).coerceAtLeast(0)
+
+        internal fun computeFastForwardBar(currentBar: Int, deltaBars: Int = 2, maxBar: Int = 64): Int =
+            (currentBar + deltaBars.coerceAtLeast(1)).coerceAtMost(maxBar.coerceAtLeast(1))
+
+        internal fun applyDuplicateMidiNote(project: DawProject, channelId: String, noteId: String): DawProject {
+            val pat = project.activePattern ?: return project
+            val notes = pat.notesByChannel[channelId].orEmpty()
+            val src = notes.firstOrNull { it.id == noteId } ?: return project
+            val maxStart = (pat.lengthSteps - 0.5f).coerceAtLeast(0f)
+            val newStart = (src.startStep + src.durationSteps.coerceAtLeast(1f)).coerceIn(0f, maxStart)
+            val dup = src.copy(id = UUID.randomUUID().toString(), startStep = newStart)
+            val updated = pat.copy(notesByChannel = pat.notesByChannel + (channelId to (notes + dup)))
+            return project.copy(patterns = project.patterns.map { if (it.id == pat.id) updated else it })
+        }
+
+        internal fun applyMoveClipToTrack(project: DawProject, clipId: String, targetTrackId: String): DawProject {
+            if (project.playlistTracks.none { it.id == targetTrackId }) return project
+            return project.copy(
+                playlistClips = project.playlistClips.map { c ->
+                    if (c.id == clipId) c.copy(trackId = targetTrackId) else c
+                }
+            )
+        }
+
+        internal fun applyRemovePlaylistTrack(project: DawProject, trackId: String): DawProject {
+            if (project.playlistTracks.size <= 1) return project
+            return project.copy(
+                playlistTracks = project.playlistTracks.filterNot { it.id == trackId },
+                playlistClips = project.playlistClips.filterNot { it.trackId == trackId }
+            )
+        }
+    }
+
+    fun importUserSampleFromUri(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                val dir = File(app.filesDir, "recordings").apply { mkdirs() }
+                val dest = File(dir, "sample_${UUID.randomUUID()}.wav")
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("Cannot read audio file")
+                val pcm = com.example.audio.WavFileReader.readWav(dest.absolutePath)
+                val cleanName = displayName.substringBeforeLast('.').ifBlank { "User Sample" }
+                if (pcm == null) {
+                    dest.delete()
+                    showToast("Import supports uncompressed PCM WAV files right now.")
+                    return@launch
+                }
+                val durMs = (pcm.samplesMonoOrL.size * 1000L) / pcm.sampleRate.coerceAtLeast(8000)
+                val chunk = (pcm.samplesMonoOrL.size / 80).coerceAtLeast(1)
+                val peaks = (0 until 80).map { i ->
+                    val st = i * chunk
+                    val en = ((i + 1) * chunk).coerceAtMost(pcm.samplesMonoOrL.size)
+                    var mx = 0f
+                    for (k in st until en) {
+                        val a = kotlin.math.abs(pcm.samplesMonoOrL[k])
+                        if (a > mx) mx = a
+                    }
+                    mx.coerceIn(0f, 1f)
+                }
+                val take = com.example.data.model.VocalTake(
+                    name = cleanName,
+                    filePath = dest.absolutePath,
+                    sampleRate = pcm.sampleRate,
+                    channelCount = pcm.channels,
+                    durationMs = durMs,
+                    waveformPeaks = peaks,
+                    peakDb = -3f,
+                    rmsDb = -14f,
+                    noiseFloorDb = -52f
+                )
+                val clip = VocalClip(takeId = take.id, label = cleanName, startBar = 0f, trimStartMs = 0L, trimEndMs = durMs)
+                val target = _project.value.vocalTracks.firstOrNull()
+                audioEngine.preloadTake(dest.absolutePath)
+                if (target != null) {
+                    commitEdit({ p ->
+                        p.copy(vocalTracks = p.vocalTracks.map {
+                            if (it.id == target.id) it.copy(takes = it.takes + take, clips = it.clips + clip, activeTakeId = take.id) else it
+                        })
+                    })
+                } else {
+                    val created = VocalTrack(name = "Samples", role = VocalRole.BACKING, takes = listOf(take), activeTakeId = take.id, clips = listOf(clip))
+                    commitEdit({ it.copy(vocalTracks = it.vocalTracks + created) })
+                    _selectedVocalTrackId.value = created.id
+                }
+                showToast("Imported \"$cleanName\" onto timeline")
+            }.onFailure {
+                showToast("Import failed: ${it.localizedMessage}")
+            }
+        }
+    }
     fun autoArrangeSong() {
         val pat = _project.value.activePattern ?: return
         val tr = _project.value.playlistTracks.ifEmpty { listOf(PlaylistTrack(name = "Main", colorHex = 0xFFFF8A2B)) }
@@ -702,19 +982,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- CHIZ AI ---
     fun askChizAi(prompt: String) {
         if (prompt.isBlank()) return
+        val trimmed = prompt.trim()
         viewModelScope.launch {
             _chizAiState.value = ChizAiUiState.Thinking
             try {
-                val proposal = chizAiService.proposeProjectEdit(_project.value, prompt.trim(), _mixAnalysis.value)
+                val proposal = chizAiService.proposeProjectEdit(_project.value, trimmed, _mixAnalysis.value)
                 prePreviewProject = _project.value
                 _chizAiState.value = ChizAiUiState.ProposalReady(proposal)
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "CHIZ AI timed out", e)
-                _chizAiState.value = ChizAiUiState.Error("CHIZ AI timed out. Try again or use Offline Engine tools below.")
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                Log.e(TAG, "CHIZ AI failed", e)
-                _chizAiState.value = ChizAiUiState.Error(e.localizedMessage ?: "CHIZ AI could not generate edits right now.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Cloud CHIZ AI unavailable; running Local Producer Engine", e)
+                val localProposal = chizAiService.runLocalProducerPrompt(_project.value, trimmed, _mixAnalysis.value)
+                prePreviewProject = _project.value
+                _chizAiState.value = ChizAiUiState.ProposalReady(localProposal)
             }
         }
     }
@@ -754,22 +1035,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Projects Management ---
     fun saveProjectNow() { viewModelScope.launch { repository.saveProject(_project.value, false); showToast("Saved \"${_project.value.name}\"") } }
+    fun createEmptyProject(name: String, bpm: Int = 112, rootKey: String = "F", scale: ScaleType = ScaleType.MINOR) {
+        viewModelScope.launch {
+            autosaveJob?.cancel()
+            audioEngine.stop()
+            val proj = GenrePresets.createEmptyProject(name, bpm, rootKey, scale)
+            repository.saveProject(proj, false)
+            undoStack.clear(); redoStack.clear(); updateUndoFlags()
+            setProjectDirect(proj, fullReset = true)
+            showToast("Created empty project \"${proj.name}\"")
+        }
+    }
     fun createNewProject(preset: GenrePreset, name: String) {
         viewModelScope.launch {
+            autosaveJob?.cancel()
             audioEngine.stop()
             val proj = GenrePresets.createProject(preset, name)
             repository.saveProject(proj, false)
             undoStack.clear(); redoStack.clear(); updateUndoFlags()
-            setProjectDirect(proj)
-            showToast("Created ${proj.name}")
+            setProjectDirect(proj, fullReset = true)
+            showToast("Loaded demo template \"${proj.name}\"")
         }
     }
     fun openProject(id: String) {
         viewModelScope.launch {
+            autosaveJob?.cancel()
             audioEngine.stop()
             val loaded = repository.loadProject(id) ?: return@launch
             undoStack.clear(); redoStack.clear(); updateUndoFlags()
-            setProjectDirect(loaded)
+            setProjectDirect(loaded, fullReset = true)
             showToast("Opened ${loaded.name}")
         }
     }
@@ -777,8 +1071,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun renameCurrentProject(newName: String) { val t = newName.trim(); if (t.isNotBlank()) { commitEdit({ it.copy(name = t) }); saveProjectNow() } }
     fun deleteProject(id: String) {
         viewModelScope.launch {
+            autosaveJob?.cancel()
             repository.deleteProject(id)
-            if (_project.value.id == id) setProjectDirect(repository.loadLatestOrCreateStarter())
+            if (_project.value.id == id) {
+                undoStack.clear(); redoStack.clear(); updateUndoFlags()
+                setProjectDirect(repository.loadOrCreateEmpty(), fullReset = true)
+            }
             showToast("Deleted project")
         }
     }

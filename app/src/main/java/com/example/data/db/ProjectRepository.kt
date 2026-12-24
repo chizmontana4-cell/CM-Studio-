@@ -56,12 +56,20 @@ class ProjectRepository(private val dao: ProjectDao) {
             val decoded = runCatching { DawJsonCodec.decode(latest.jsonData) }.getOrNull()
             if (decoded != null) return decoded
         }
-        val starter = GenrePresets.createProject(
-            com.example.data.model.GenrePreset.SOULFUL_AMAPIANO,
-            "Midnight Log Drum"
-        )
-        saveProject(starter, isAutosave = false)
-        return starter
+        val empty = GenrePresets.createEmptyProject("My First Project")
+        saveProject(empty, isAutosave = false)
+        return empty
+    }
+
+    suspend fun loadOrCreateEmpty(): DawProject {
+        val latest = dao.getLatestProject()
+        if (latest != null) {
+            val decoded = runCatching { DawJsonCodec.decode(latest.jsonData) }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        val empty = GenrePresets.createEmptyProject("Untitled Project")
+        saveProject(empty, isAutosave = false)
+        return empty
     }
 
     suspend fun duplicateProject(id: String): DawProject? {

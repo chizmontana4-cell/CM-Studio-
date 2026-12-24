@@ -16,6 +16,9 @@ object DawJsonCodec {
         root.put("scale", project.scale.name)
         root.put("activePatternId", project.activePatternId)
         root.put("inputLatencyMs", project.inputLatencyMs)
+        root.put("loopEnabled", project.loopEnabled)
+        root.put("loopStartBar", project.loopStartBar)
+        root.put("loopEndBar", project.loopEndBar)
         root.put("updatedAt", project.updatedAt)
 
         root.put("channels", JSONArray().apply {
@@ -80,6 +83,8 @@ object DawJsonCodec {
                     put("id", t.id)
                     put("name", t.name)
                     put("colorHex", t.colorHex)
+                    put("volume", t.volume.toDouble())
+                    put("pan", t.pan.toDouble())
                     put("muted", t.muted)
                     put("soloed", t.soloed)
                 })
@@ -157,6 +162,9 @@ object DawJsonCodec {
                                 put("fadeOutMs", cl.fadeOutMs)
                                 put("gain", cl.gain.toDouble())
                                 put("offsetMs", cl.offsetMs)
+                                put("reversed", cl.reversed)
+                                put("pitchSemitones", cl.pitchSemitones)
+                                put("playbackRate", cl.playbackRate.toDouble())
                             })
                         }
                     })
@@ -318,6 +326,8 @@ object DawJsonCodec {
                     id = o.getString("id"),
                     name = o.getString("name"),
                     colorHex = o.optLong("colorHex", 0xFFFF8A2B),
+                    volume = o.optDouble("volume", 1.0).toFloat(),
+                    pan = o.optDouble("pan", 0.0).toFloat(),
                     muted = o.optBoolean("muted", false),
                     soloed = o.optBoolean("soloed", false)
                 )
@@ -399,7 +409,10 @@ object DawJsonCodec {
                         fadeInMs = co.optLong("fadeInMs", 20L),
                         fadeOutMs = co.optLong("fadeOutMs", 35L),
                         gain = co.optDouble("gain", 1.0).toFloat(),
-                        offsetMs = co.optLong("offsetMs", 0L)
+                        offsetMs = co.optLong("offsetMs", 0L),
+                        reversed = co.optBoolean("reversed", false),
+                        pitchSemitones = co.optInt("pitchSemitones", 0).coerceIn(-12, 12),
+                        playbackRate = co.optDouble("playbackRate", 1.0).toFloat().coerceIn(0.5f, 2.0f)
                     )
                 )
             }
@@ -521,6 +534,9 @@ object DawJsonCodec {
             mastering = mastering,
             savedVocalPresets = savedPresets,
             inputLatencyMs = root.optInt("inputLatencyMs", 0),
+            loopEnabled = root.optBoolean("loopEnabled", false),
+            loopStartBar = root.optInt("loopStartBar", 0),
+            loopEndBar = root.optInt("loopEndBar", 8),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
         )
     }
@@ -542,6 +558,9 @@ object DawJsonCodec {
         put("distortionEnabled", fx.distortionEnabled)
         put("compressorRatio", fx.compressorRatio.toDouble())
         put("compressorEnabled", fx.compressorEnabled)
+        put("chorusMix", fx.chorusMix.toDouble())
+        put("chorusEnabled", fx.chorusEnabled)
+        put("stereoWidth", fx.stereoWidth.toDouble())
     }
 
     private fun decodeFx(o: JSONObject?): ChannelFx {
@@ -562,7 +581,10 @@ object DawJsonCodec {
             distortionDrive = o.optDouble("distortionDrive", 0.2).toFloat(),
             distortionEnabled = o.optBoolean("distortionEnabled", false),
             compressorRatio = o.optDouble("compressorRatio", 0.4).toFloat(),
-            compressorEnabled = o.optBoolean("compressorEnabled", false)
+            compressorEnabled = o.optBoolean("compressorEnabled", false),
+            chorusMix = o.optDouble("chorusMix", 0.25).toFloat(),
+            chorusEnabled = o.optBoolean("chorusEnabled", false),
+            stereoWidth = o.optDouble("stereoWidth", 1.0).toFloat()
         )
     }
 

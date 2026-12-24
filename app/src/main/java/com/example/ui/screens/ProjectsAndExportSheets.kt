@@ -94,6 +94,7 @@ import java.util.Locale
 fun ProjectsSheet(
     currentProject: DawProject,
     projects: List<ProjectSummary>,
+    onCreateEmpty: (String, Int, String, com.example.data.model.ScaleType) -> Unit,
     onCreateNew: (GenrePreset, String) -> Unit,
     onOpenProject: (String) -> Unit,
     onDuplicateProject: (String) -> Unit,
@@ -103,7 +104,8 @@ fun ProjectsSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showNewDialog by remember { mutableStateOf(false) }
+    var showNewEmptyDialog by remember { mutableStateOf(false) }
+    var showTemplatesDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ProjectSummary?>(null) }
     val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
@@ -175,27 +177,30 @@ fun ProjectsSheet(
                 }
             }
 
-            // Action row
+            // Action row: New Empty Project (default) + Demo Templates + Rename + Import
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { showNewDialog = true },
+                    onClick = { showNewEmptyDialog = true },
                     colors = ButtonDefaults.buttonColors(containerColor = ElectricAmber, contentColor = StudioObsidian),
-                    modifier = Modifier.weight(1f).testTag("new_project_button")
+                    modifier = Modifier.weight(1.2f).testTag("new_project_button")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("New Beat")
+                    Text("New Project")
                 }
                 OutlinedButton(
-                    onClick = { showRenameDialog = true },
-                    modifier = Modifier.weight(1f)
+                    onClick = { showTemplatesDialog = true },
+                    modifier = Modifier.weight(1f).testTag("demo_templates_button")
                 ) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Rename")
+                    Text("Demos")
+                }
+                OutlinedButton(
+                    onClick = { showRenameDialog = true }
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename Project", modifier = Modifier.size(16.dp))
                 }
                 OutlinedButton(
                     onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }
@@ -257,19 +262,104 @@ fun ProjectsSheet(
         }
     }
 
-    if (showNewDialog) {
+    if (showNewEmptyDialog) {
         var name by remember { mutableStateOf("") }
-        var selectedPreset by remember { mutableStateOf(GenrePreset.SOULFUL_AMAPIANO) }
+        var bpm by remember { mutableStateOf(112) }
+        var selectedKey by remember { mutableStateOf("F") }
         AlertDialog(
-            onDismissRequest = { showNewDialog = false },
+            onDismissRequest = { showNewEmptyDialog = false },
             containerColor = StudioPanel,
-            title = { Text("Create New Beat", color = TextPrimary) },
+            title = { Text("New Empty Project", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Creates a completely blank workspace with no demo tracks, notes, or clips.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                    )
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text("Project name") },
+                        placeholder = { Text("e.g. Late Night Session") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricAmber,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("empty_project_name_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Tempo: $bpm BPM", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(92, 112, 128, 142).forEach { presetBpm ->
+                                Surface(
+                                    onClick = { bpm = presetBpm },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (bpm == presetBpm) ElectricAmber.copy(alpha = 0.25f) else StudioObsidian,
+                                    modifier = Modifier.border(1.dp, if (bpm == presetBpm) ElectricAmber else StudioBorder, RoundedCornerShape(6.dp))
+                                ) {
+                                    Text("$presetBpm", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary), modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+                                }
+                            }
+                        }
+                    }
+                    Text("Root Key:", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("C", "D", "E", "F", "G", "A", "B").forEach { key ->
+                            Surface(
+                                onClick = { selectedKey = key },
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (selectedKey == key) StudioTeal.copy(alpha = 0.25f) else StudioObsidian,
+                                modifier = Modifier.border(1.dp, if (selectedKey == key) StudioTeal else StudioBorder, RoundedCornerShape(6.dp))
+                            ) {
+                                Text(key, style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary), modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateEmpty(name.ifBlank { "Untitled Project" }, bpm, selectedKey, com.example.data.model.ScaleType.MINOR)
+                        showNewEmptyDialog = false
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricAmber, contentColor = StudioObsidian),
+                    modifier = Modifier.testTag("confirm_create_empty_project")
+                ) { Text("Create Blank") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewEmptyDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showTemplatesDialog) {
+        var name by remember { mutableStateOf("") }
+        var selectedPreset by remember { mutableStateOf(GenrePreset.SOULFUL_AMAPIANO) }
+        AlertDialog(
+            onDismissRequest = { showTemplatesDialog = false },
+            containerColor = StudioPanel,
+            title = { Text("Load Demo Template", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Optional pre-arranged demo sessions to explore or remix.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                    )
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Session name (optional)") },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = ElectricAmber,
@@ -278,7 +368,6 @@ fun ProjectsSheet(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text("Starter Genre Preset:", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -299,13 +388,13 @@ fun ProjectsSheet(
             },
             confirmButton = {
                 Button(onClick = {
-                    onCreateNew(selectedPreset, name.ifBlank { "${selectedPreset.title} Beat" })
-                    showNewDialog = false
+                    onCreateNew(selectedPreset, name.ifBlank { "${selectedPreset.title} Demo" })
+                    showTemplatesDialog = false
                     onDismiss()
-                }) { Text("Create") }
+                }) { Text("Load Demo") }
             },
             dismissButton = {
-                TextButton(onClick = { showNewDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showTemplatesDialog = false }) { Text("Cancel") }
             }
         )
     }

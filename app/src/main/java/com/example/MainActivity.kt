@@ -1,13 +1,20 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,7 +36,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.configureAppCheck
@@ -39,7 +56,10 @@ import com.example.ui.components.StudioNavRail
 import com.example.ui.components.TransportBar
 import com.example.ui.screens.ChannelRackScreen
 import com.example.ui.screens.ChizAiSheet
+import com.example.ui.screens.ChizAiSidePanel
+import com.example.ui.screens.EffectsScreen
 import com.example.ui.screens.ExportSheet
+import com.example.ui.screens.InstrumentsScreen
 import com.example.ui.screens.MasteringScreen
 import com.example.ui.screens.MixerScreen
 import com.example.ui.screens.PianoRollScreen
@@ -48,15 +68,20 @@ import com.example.ui.screens.ProjectsSheet
 import com.example.ui.screens.SoundBrowserScreen
 import com.example.ui.screens.VocalStudioScreen
 import com.example.ui.theme.CmStudioTheme
+import com.example.ui.theme.RecordRed
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioElevated
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioTeal
+import com.example.ui.theme.TextPrimary
 import com.example.viewmodel.StudioViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Reinforce landscape-first studio orientation without recreating on sensor flips
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
 
         // Step 1: Configure Firebase App Check with launch intent before any UI or ViewModels
         configureAppCheck(this, intent)
@@ -108,9 +133,33 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
     var showProjects by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
 
-    // Return to Channel Rack when pressing system back from secondary studio views
-    BackHandler(enabled = activeTab != StudioTab.RACK && !showChizAi && !showProjects && !showExport) {
-        vm.selectTab(StudioTab.RACK)
+    val context = LocalContext.current
+    val mainMicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        vm.toggleUnifiedRecord(hasMicPermission = granted)
+    }
+
+    val handleMainRecord: () -> Unit = {
+        val activeRec = isRecording || recorderMeter.isRecording || recorderMeter.countInBeatsLeft > 0
+        if (activeRec) {
+            vm.toggleUnifiedRecord(hasMicPermission = true)
+        } else {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                vm.toggleUnifiedRecord(hasMicPermission = true)
+            } else {
+                mainMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    // Return to Playlist Arrangement when pressing system back from secondary studio views
+    BackHandler(enabled = activeTab != StudioTab.SONG && !showChizAi && !showProjects && !showExport) {
+        vm.selectTab(StudioTab.SONG)
     }
 
     BoxWithConstraints(
@@ -119,23 +168,27 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
             .background(StudioObsidian)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        val isWide = maxWidth >= 600.dp
+        val isWide = maxWidth >= maxHeight || maxWidth >= 560.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             TransportBar(
                 project = project,
                 transport = transport,
                 isRecording = isRecording || recorderMeter.isRecording,
+                isMicRecording = recorderMeter.isRecording || recorderMeter.countInBeatsLeft > 0,
                 loopSongMode = loopSongMode,
                 metronomeEnabled = metronomeEnabled,
                 canUndo = canUndo,
                 canRedo = canRedo,
                 activeTab = activeTab,
                 showCompactShortcuts = !isWide,
+                compactLandscape = isWide,
                 onSelectTab = vm::selectTab,
+                onRewind = { vm.rewindBars(2) },
                 onPlayPause = vm::togglePlayPause,
+                onFastForward = { vm.fastForwardBars(2) },
                 onStop = vm::stopPlayback,
-                onRecord = vm::toggleRecord,
+                onRecord = handleMainRecord,
                 onToggleLoopMode = vm::toggleLoopMode,
                 onToggleMetronome = vm::toggleMetronome,
                 onBpmChange = vm::setBpm,
@@ -179,7 +232,16 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                                 onAddPattern = vm::addPattern,
                                 onDuplicatePattern = vm::duplicateActivePattern,
                                 onVariatePattern = vm::variatePattern,
-                                onSwingChange = vm::setPatternSwing
+                                onSwingChange = vm::setPatternSwing,
+                                onSetPatternLength = vm::setActivePatternLength,
+                                onSetStepVelocity = vm::setStepVelocity,
+                                onUpdateChannelVolPan = { id, v, p ->
+                                    project.channels.find { it.id == id }?.let {
+                                        vm.updateChannelFx(id, it.fx.copy(volume = v, pan = p))
+                                    }
+                                },
+                                onOpenSounds = { vm.selectTab(StudioTab.SOUNDS) },
+                                onOpenChizAi = { showChizAi = true }
                             )
                             StudioTab.KEYS -> PianoRollScreen(
                                 project = project,
@@ -193,7 +255,12 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                                 onDetectScale = vm::detectProjectScale,
                                 onChangeKeyScale = vm::setKeyAndScale,
                                 onResizeNote = vm::resizeLastNote,
-                                onClearNotes = vm::clearActiveChannelPattern
+                                onMoveNote = vm::moveMidiNote,
+                                onDuplicateNote = vm::duplicateMidiNote,
+                                onSetNoteVelocity = vm::setNoteVelocity,
+                                onClearNotes = vm::clearActiveChannelPattern,
+                                onAddInstrument = { vm.selectTab(StudioTab.SOUNDS) },
+                                onOpenChizAi = { showChizAi = true }
                             )
                             StudioTab.VOCAL -> VocalStudioScreen(
                                 project = project,
@@ -237,14 +304,28 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                                 transport = transport,
                                 loopSongMode = loopSongMode,
                                 onToggleSongMode = vm::toggleLoopMode,
+                                onSeekToBar = vm::seekToBar,
+                                onSetLoopRegion = vm::setLoopRegion,
                                 onAddClip = vm::addPlaylistClip,
                                 onMoveOrResizeClip = vm::moveOrResizeClip,
+                                onMoveClipToTrack = vm::moveClipToTrack,
+                                onSplitClip = vm::splitPlaylistClip,
                                 onDuplicateClip = vm::duplicateClip,
+                                onCopyClip = vm::copyPlaylistClip,
+                                onPasteClip = vm::pastePlaylistClip,
                                 onRemoveClip = vm::removeClip,
                                 onToggleTrackMute = vm::toggleTrackMute,
                                 onToggleTrackSolo = vm::toggleTrackSolo,
+                                onRenameTrack = vm::renamePlaylistTrack,
+                                onSetTrackVolume = vm::setPlaylistTrackVolume,
+                                onSetTrackPan = vm::setPlaylistTrackPan,
+                                onRemoveTrack = vm::removePlaylistTrack,
                                 onAddTrack = vm::addPlaylistTrack,
-                                onAutoArrange = vm::autoArrangeSong
+                                onAutoArrange = vm::autoArrangeSong,
+                                onOpenVocalStudio = { vm.selectTab(StudioTab.VOCAL) },
+                                onOpenRack = { vm.selectTab(StudioTab.RACK) },
+                                onOpenSounds = { vm.selectTab(StudioTab.SOUNDS) },
+                                onOpenChizAi = { showChizAi = true }
                             )
                             StudioTab.MIX -> MixerScreen(
                                 project = project,
@@ -261,11 +342,40 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                                 onToggleVocalMute = vm::toggleVocalMute,
                                 onToggleVocalSolo = vm::toggleVocalSolo,
                                 onOpenVocalStudio = { vm.selectTab(StudioTab.VOCAL) },
+                                onOpenEffectsRack = { vm.selectTab(StudioTab.EFFECTS) },
                                 onAnalyzeMix = {
                                     vm.analyzeCurrentSong()
                                     vm.selectTab(StudioTab.MASTER)
                                 },
                                 onOpenChizAi = { showChizAi = true }
+                            )
+                            StudioTab.INSTRUMENTS -> InstrumentsScreen(
+                                project = project,
+                                selectedChannelId = selectedChannelId,
+                                onSelectChannel = vm::selectChannel,
+                                onPreviewChannel = { ch, pitch, vel -> vm.previewChannel(ch, pitch, vel) },
+                                onTriggerDrumPad = vm::triggerDrumPad,
+                                onUpdateSynthParams = vm::updateChannelSynthParams,
+                                onUpdateChannelFx = vm::updateChannelFx,
+                                onReplaceInstrument = vm::replaceSelectedChannelInstrument,
+                                onAddChannel = vm::addChannel,
+                                onOpenPianoRoll = { vm.selectTab(StudioTab.KEYS) },
+                                onOpenEffectsRack = { vm.selectTab(StudioTab.EFFECTS) }
+                            )
+                            StudioTab.EFFECTS -> EffectsScreen(
+                                project = project,
+                                selectedChannelId = selectedChannelId,
+                                selectedVocalTrackId = selectedVocalTrackId,
+                                onSelectChannel = vm::selectChannel,
+                                onSelectVocalTrack = vm::selectVocalTrack,
+                                onUpdateChannelFx = vm::updateChannelFx,
+                                onUpdateMasterFx = vm::updateMasterFx,
+                                onUpdateVocalFx = vm::updateVocalFx,
+                                onSaveVocalPreset = vm::saveCustomVocalPreset,
+                                onUpdateMastering = vm::updateMastering,
+                                onToggleMasterAB = vm::toggleMasterAB,
+                                onOpenVocalStudio = { vm.selectTab(StudioTab.VOCAL) },
+                                onOpenMasteringSuite = { vm.selectTab(StudioTab.MASTER) }
                             )
                             StudioTab.MASTER -> MasteringScreen(
                                 project = project,
@@ -296,8 +406,67 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                                     vm.selectTab(StudioTab.RACK)
                                 },
                                 onAnalyzeReference = vm::analyzeReferenceAudio,
-                                onApplyReferenceBpm = vm::applyReferenceTempo
+                                onApplyReferenceBpm = vm::applyReferenceTempo,
+                                onImportSample = vm::importUserSampleFromUri,
+                                onOpenVocalStudio = { vm.selectTab(StudioTab.VOCAL) },
+                                onOpenEffects = { vm.selectTab(StudioTab.EFFECTS) }
                             )
+                        }
+                    }
+                    // Non-obstructing docked CHIZ AI panel in landscape
+                    AnimatedVisibility(
+                        visible = showChizAi && isWide,
+                        enter = slideInHorizontally { it } + fadeIn(),
+                        exit = slideOutHorizontally { it } + fadeOut()
+                    ) {
+                        ChizAiSidePanel(
+                            project = project,
+                            aiState = aiState,
+                            onAskAi = vm::askChizAi,
+                            onRunOfflineAction = vm::runOfflineAction,
+                            onPreviewProposal = vm::previewProposedAiProject,
+                            onAcceptProposal = { prop ->
+                                vm.acceptAiProposal(prop)
+                                showChizAi = false
+                            },
+                            onRejectProposal = vm::rejectAiProposal,
+                            onClearError = vm::clearChizAiError,
+                            onDismiss = { showChizAi = false }
+                        )
+                    }
+                }
+
+                // Live cross-tab microphone recording status strip
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = (recorderMeter.isRecording || recorderMeter.countInBeatsLeft > 0) && activeTab != StudioTab.VOCAL,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = StudioElevated,
+                        shadowElevation = 6.dp,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, RecordRed)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(RecordRed))
+                            val sec = (recorderMeter.elapsedMs / 1000L)
+                            val label = if (recorderMeter.countInBeatsLeft > 0) {
+                                "COUNT-IN ${recorderMeter.countInBeatsLeft}"
+                            } else {
+                                "REC %02d:%02d • %d dB".format(sec / 60L, sec % 60L, recorderMeter.inputPeakDb.toInt())
+                            }
+                            Text(label, style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary, fontWeight = FontWeight.Bold))
+                            TextButton(onClick = vm::stopVocalRecording) {
+                                Text("STOP", style = MaterialTheme.typography.labelSmall.copy(color = RecordRed, fontWeight = FontWeight.Bold))
+                            }
                         }
                     }
                 }
@@ -333,29 +502,30 @@ fun CmStudioApp(vm: StudioViewModel = viewModel()) {
                 )
             }
         }
-    }
 
-    if (showChizAi) {
-        ChizAiSheet(
-            project = project,
-            aiState = aiState,
-            onAskAi = vm::askChizAi,
-            onRunOfflineAction = vm::runOfflineAction,
-            onPreviewProposal = vm::previewProposedAiProject,
-            onAcceptProposal = { prop ->
-                vm.acceptAiProposal(prop)
-                showChizAi = false
-            },
-            onRejectProposal = vm::rejectAiProposal,
-            onClearError = vm::clearChizAiError,
-            onDismiss = { showChizAi = false }
-        )
+        if (showChizAi && !isWide) {
+            ChizAiSheet(
+                project = project,
+                aiState = aiState,
+                onAskAi = vm::askChizAi,
+                onRunOfflineAction = vm::runOfflineAction,
+                onPreviewProposal = vm::previewProposedAiProject,
+                onAcceptProposal = { prop ->
+                    vm.acceptAiProposal(prop)
+                    showChizAi = false
+                },
+                onRejectProposal = vm::rejectAiProposal,
+                onClearError = vm::clearChizAiError,
+                onDismiss = { showChizAi = false }
+            )
+        }
     }
 
     if (showProjects) {
         ProjectsSheet(
             currentProject = project,
             projects = savedProjects,
+            onCreateEmpty = vm::createEmptyProject,
             onCreateNew = vm::createNewProject,
             onOpenProject = vm::openProject,
             onDuplicateProject = vm::duplicateProject,

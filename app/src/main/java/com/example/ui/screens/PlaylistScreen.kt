@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,10 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,21 +27,34 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMosaic
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Loop
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,7 +64,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,8 +76,10 @@ import androidx.compose.ui.unit.sp
 import com.example.audio.TransportSnapshot
 import com.example.data.model.DawProject
 import com.example.data.model.PlaylistClip
+import com.example.data.model.PlaylistTrack
 import com.example.data.model.SongSection
 import com.example.ui.theme.ElectricAmber
+import com.example.ui.theme.ElectricAmberSoft
 import com.example.ui.theme.PlayGreen
 import com.example.ui.theme.RecordRed
 import com.example.ui.theme.StudioBorder
@@ -78,27 +97,46 @@ fun PlaylistScreen(
     transport: TransportSnapshot,
     loopSongMode: Boolean,
     onToggleSongMode: () -> Unit,
+    onSeekToBar: (Int) -> Unit = {},
+    onSetLoopRegion: (Boolean, Int, Int) -> Unit = { _, _, _ -> },
     onAddClip: (String, Int, SongSection) -> Unit,
     onMoveOrResizeClip: (String, Int, Int) -> Unit,
+    onMoveClipToTrack: (String, String) -> Unit = { _, _ -> },
+    onSplitClip: (String) -> Unit = {},
     onDuplicateClip: (String) -> Unit,
+    onCopyClip: (String) -> Unit = {},
+    onPasteClip: (String, Int) -> Unit = { _, _ -> },
     onRemoveClip: (String) -> Unit,
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackSolo: (String) -> Unit,
+    onRenameTrack: (String, String) -> Unit = { _, _ -> },
+    onSetTrackVolume: (String, Float) -> Unit = { _, _ -> },
+    onSetTrackPan: (String, Float) -> Unit = { _, _ -> },
+    onRemoveTrack: (String) -> Unit = {},
     onAddTrack: () -> Unit,
-    onAutoArrange: () -> Unit
+    onAutoArrange: () -> Unit,
+    onOpenVocalStudio: () -> Unit = {},
+    onOpenRack: () -> Unit = {},
+    onOpenSounds: () -> Unit = {},
+    onOpenChizAi: () -> Unit = {}
 ) {
-    var barWidthDp by remember { mutableFloatStateOf(36f) }
+    var barWidthDp by remember { mutableFloatStateOf(48f) }
     var selectedSection by remember { mutableStateOf(SongSection.CHORUS) }
     var editingClip by remember { mutableStateOf<PlaylistClip?>(null) }
+    var editingTrack by remember { mutableStateOf<PlaylistTrack?>(null) }
+    var showLoopDialog by remember { mutableStateOf(false) }
+
     val hScroll = rememberScrollState()
-    val visibleBars = (project.totalBars + 8).coerceAtLeast(24)
+    val visibleBars = maxOf(project.totalBars + 8, project.loopEndBar + 4, 24)
+    val playheadFrac = if (loopSongMode) transport.currentBar + (transport.currentStep / 16f) else 0f
+    val headerWidth = 112.dp
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioObsidian)
     ) {
-        // Playlist Toolbar
+        // Primary Arrangement Toolbar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -115,9 +153,10 @@ fun PlaylistScreen(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .border(1.dp, if (loopSongMode) PlayGreen else StudioBorder, RoundedCornerShape(8.dp))
+                    .testTag("playlist_song_mode_toggle")
             ) {
                 Text(
-                    text = if (loopSongMode) "SONG LOOP ON" else "SWITCH TO SONG",
+                    text = if (loopSongMode) "SONG ACTIVE" else "PAT → SONG",
                     style = MaterialTheme.typography.labelSmall.copy(
                         color = if (loopSongMode) PlayGreen else TextSecondary,
                         fontWeight = FontWeight.Bold
@@ -126,13 +165,44 @@ fun PlaylistScreen(
                 )
             }
 
+            // Loop region pill
+            Surface(
+                onClick = { showLoopDialog = true },
+                shape = RoundedCornerShape(8.dp),
+                color = if (project.loopEnabled) ElectricAmberSoft else StudioElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(1.dp, if (project.loopEnabled) ElectricAmber else StudioBorder, RoundedCornerShape(8.dp))
+                    .testTag("loop_region_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Loop,
+                        contentDescription = "Loop Region",
+                        tint = if (project.loopEnabled) ElectricAmber else TextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (project.loopEnabled) "L ${project.loopStartBar + 1}-${project.loopEndBar}" else "Loop",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = if (project.loopEnabled) ElectricAmber else TextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+
             Surface(
                 onClick = onAutoArrange,
                 shape = RoundedCornerShape(8.dp),
-                color = ElectricAmber.copy(alpha = 0.18f),
+                color = ElectricAmberSoft,
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .border(1.dp, ElectricAmber, RoundedCornerShape(8.dp))
+                    .border(1.dp, ElectricAmber.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
                     .testTag("auto_arrange_button")
             ) {
                 Row(
@@ -152,6 +222,7 @@ fun PlaylistScreen(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                    .testTag("add_playlist_track_button")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
@@ -162,25 +233,47 @@ fun PlaylistScreen(
                 }
             }
 
-            IconButton(onClick = { barWidthDp = (barWidthDp - 8f).coerceAtLeast(22f) }) {
+            Surface(
+                onClick = {
+                    val tr = project.playlistTracks.firstOrNull() ?: return@Surface
+                    onPasteClip(tr.id, transport.currentBar)
+                },
+                shape = RoundedCornerShape(8.dp),
+                color = StudioElevated,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                    .testTag("paste_clip_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = "Paste Clip", tint = TextSecondary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Paste", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                }
+            }
+
+            IconButton(onClick = { barWidthDp = (barWidthDp - 8f).coerceAtLeast(24f) }) {
                 Icon(Icons.Default.ZoomOut, contentDescription = "Zoom Out", tint = TextSecondary, modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = { barWidthDp = (barWidthDp + 8f).coerceAtMost(64f) }) {
+            IconButton(onClick = { barWidthDp = (barWidthDp + 8f).coerceAtMost(68f) }) {
                 Icon(Icons.Default.ZoomIn, contentDescription = "Zoom In", tint = TextSecondary, modifier = Modifier.size(18.dp))
             }
         }
 
-        // Section Tag Picker Row
+        // Section Stamp Picker Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(StudioPanel.copy(alpha = 0.65f))
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text("STAMP:", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp))
+            Text("TAP BAR:", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp))
             SongSection.entries.forEach { sec ->
                 val sel = sec == selectedSection
                 val col = Color(sec.colorHex)
@@ -202,85 +295,145 @@ fun PlaylistScreen(
                     )
                 }
             }
+            Spacer(Modifier.width(4.dp))
+            Surface(
+                onClick = onOpenRack,
+                shape = RoundedCornerShape(6.dp),
+                color = StudioObsidian,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(0.75.dp, StudioTeal.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+            ) {
+                Text(
+                    text = "Active: ${project.activePattern?.name ?: "Pat 1"}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal, fontSize = 9.sp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
         }
 
-        // Timeline Bar Ruler
-        Row(modifier = Modifier.fillMaxWidth().background(StudioPanel.copy(alpha = 0.9f))) {
+        // Synced Timeline Bar Ruler (click bar to seek playhead!)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF12161F))
+                .border(0.5.dp, StudioBorder)
+        ) {
             Box(
                 modifier = Modifier
-                    .width(106.dp)
-                    .height(26.dp)
+                    .width(headerWidth)
+                    .height(30.dp)
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Text("${project.totalBars} BARS", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp))
+                Text(
+                    "${project.totalBars} BARS • SEEK",
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                )
             }
-            Row(
+            Box(
                 modifier = Modifier
                     .weight(1f)
+                    .height(30.dp)
                     .horizontalScroll(hScroll)
             ) {
-                for (bar in 0 until visibleBars) {
-                    val isCurrentBar = transport.isPlaying && loopSongMode && transport.currentBar == bar
-                    val isMajor = bar % 4 == 0
-                    Box(
-                        modifier = Modifier
-                            .width(barWidthDp.dp)
-                            .height(26.dp)
-                            .background(if (isCurrentBar) PlayGreen.copy(alpha = 0.2f) else Color.Transparent)
-                            .border(0.5.dp, if (isMajor) StudioBorder else StudioBorder.copy(alpha = 0.4f)),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (isMajor || isCurrentBar) {
-                            Text(
-                                text = " ${bar + 1}",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    color = if (isCurrentBar) PlayGreen else ElectricAmber,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold
+                Row {
+                    for (bar in 0 until visibleBars) {
+                        val isCurrentBar = loopSongMode && transport.currentBar == bar
+                        val inLoop = project.loopEnabled && bar >= project.loopStartBar && bar < project.loopEndBar
+                        val isMajor = bar % 4 == 0
+                        Box(
+                            modifier = Modifier
+                                .width(barWidthDp.dp)
+                                .height(30.dp)
+                                .background(
+                                    when {
+                                        isCurrentBar -> PlayGreen.copy(alpha = 0.2f)
+                                        inLoop -> ElectricAmber.copy(alpha = 0.14f)
+                                        else -> Color.Transparent
+                                    }
                                 )
-                            )
+                                .border(0.5.dp, if (isMajor) StudioBorder else StudioBorder.copy(alpha = 0.35f))
+                                .clickable { onSeekToBar(bar) },
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (inLoop) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .align(Alignment.TopCenter)
+                                        .background(ElectricAmber)
+                                )
+                            }
+                            if (isMajor || isCurrentBar || bar % 2 == 0) {
+                                Text(
+                                    text = " ${bar + 1}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = when {
+                                            isCurrentBar -> PlayGreen
+                                            inLoop -> ElectricAmber
+                                            isMajor -> TextPrimary
+                                            else -> TextMuted
+                                        },
+                                        fontSize = 9.sp,
+                                        fontWeight = if (isMajor || isCurrentBar) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                )
+                            }
                         }
                     }
+                }
+                // Playhead marker on ruler
+                if (loopSongMode) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = (playheadFrac * barWidthDp).dp)
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(PlayGreen)
+                    )
                 }
             }
         }
 
-        // Tracks & Clips Timeline
+        // Tracks & Clips Arrangement Area
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
+            // Pattern / MIDI Tracks
             items(project.playlistTracks, key = { it.id }) { track ->
                 val trColor = Color(track.colorHex)
                 val clips = project.playlistClips.filter { it.trackId == track.id }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(62.dp)
-                        .padding(horizontal = 4.dp)
+                        .height(68.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(StudioPanel)
                         .border(0.5.dp, StudioBorder, RoundedCornerShape(8.dp)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Track Header
+                    // Fixed Left Track Header
                     Row(
                         modifier = Modifier
-                            .width(102.dp)
+                            .width(headerWidth)
+                            .fillMaxHeight()
+                            .clickable { editingTrack = track }
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(4.dp)
-                                .height(40.dp)
+                                .height(46.dp)
                                 .clip(RoundedCornerShape(2.dp))
                                 .background(trColor)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = track.name,
                                 style = MaterialTheme.typography.labelSmall.copy(
@@ -290,7 +443,22 @@ fun PlaylistScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            // Compact volume bar indicator
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(StudioObsidian)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth((track.volume / 1.3f).coerceIn(0f, 1f))
+                                        .height(3.dp)
+                                        .background(trColor.copy(alpha = 0.85f))
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Box(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
@@ -329,67 +497,264 @@ fun PlaylistScreen(
                         }
                     }
 
-                    // Scrollable Clip Grid
+                    // Scrollable Grid + Pattern Clips + Playhead
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(60.dp)
+                            .fillMaxHeight()
                             .horizontalScroll(hScroll)
                     ) {
                         Row {
                             for (bar in 0 until visibleBars) {
-                                val isCurrent = transport.isPlaying && loopSongMode && transport.currentBar == bar
+                                val inLoop = project.loopEnabled && bar >= project.loopStartBar && bar < project.loopEndBar
                                 Box(
                                     modifier = Modifier
                                         .width(barWidthDp.dp)
-                                        .height(60.dp)
-                                        .background(if (isCurrent) PlayGreen.copy(alpha = 0.14f) else if (bar % 4 == 0) Color(0xFF131822) else StudioObsidian)
-                                        .border(0.4.dp, StudioBorder.copy(alpha = 0.45f))
-                                        .clickable {
-                                            if (bar % 2 == 0) onAddClip(track.id, bar, selectedSection)
-                                        }
+                                        .fillMaxHeight()
+                                        .background(
+                                            when {
+                                                inLoop -> Color(0xFF1A1E28)
+                                                bar % 4 == 0 -> Color(0xFF131822)
+                                                else -> StudioObsidian
+                                            }
+                                        )
+                                        .border(0.4.dp, if (bar % 4 == 0) StudioBorder.copy(alpha = 0.8f) else StudioBorder.copy(alpha = 0.35f))
+                                        .clickable { onAddClip(track.id, bar, selectedSection) }
                                 )
                             }
                         }
+
                         clips.forEach { clip ->
                             val cColor = Color(clip.sectionType.colorHex)
                             val w = (clip.lengthBars * barWidthDp).dp
+                            val pattern = project.patterns.find { it.id == clip.patternId }
+                            val activeStepCount = pattern?.stepsByChannel?.values?.flatten()?.size ?: 0
                             Box(
                                 modifier = Modifier
                                     .offset(x = (clip.startBar * barWidthDp).dp, y = 4.dp)
-                                    .width(w - 2.dp)
-                                    .height(52.dp)
+                                    .width((w - 2.dp).coerceAtLeast(24.dp))
+                                    .height(60.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(cColor.copy(alpha = 0.28f))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(cColor.copy(alpha = 0.36f), cColor.copy(alpha = 0.16f))
+                                        )
+                                    )
                                     .border(1.2.dp, cColor, RoundedCornerShape(6.dp))
                                     .clickable { editingClip = clip }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                             ) {
-                                Column(verticalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxSize()) {
+                                // Colored top clip bar (classic mobile DAW header)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(17.dp)
+                                        .background(cColor.copy(alpha = 0.85f))
+                                        .padding(horizontal = 5.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
                                     Text(
                                         text = clip.label,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            color = TextPrimary,
+                                            color = StudioObsidian,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp
+                                            fontSize = 9.sp
                                         ),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "${clip.sectionType.label} • ${clip.lengthBars}b",
-                                        style = MaterialTheme.typography.labelSmall.copy(color = cColor, fontSize = 8.sp),
-                                        maxLines = 1
-                                    )
                                 }
+                                // Miniature MIDI step/note preview stripes
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = 21.dp, start = 5.dp, end = 5.dp, bottom = 14.dp)
+                                ) {
+                                    val stripes = (activeStepCount.coerceIn(4, 16))
+                                    val gap = size.width / stripes
+                                    for (s in 0 until stripes) {
+                                        val h = ((s * 3 + 2) % 5 + 2) / 7f * size.height
+                                        drawLine(
+                                            color = cColor.copy(alpha = 0.75f),
+                                            start = Offset(s * gap + gap * 0.25f, size.height - h * 0.2f),
+                                            end = Offset(s * gap + gap * 0.75f, size.height - h),
+                                            strokeWidth = 2.5f,
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${clip.sectionType.label} • ${clip.lengthBars}b",
+                                    style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary.copy(alpha = 0.85f), fontSize = 8.sp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        if (loopSongMode) {
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = (playheadFrac * barWidthDp).dp)
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .background(PlayGreen)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Recorded Audio / Vocal Tracks in Arrangement Timeline
+            items(project.vocalTracks, key = { "audio_${it.id}" }) { vt ->
+                val vColor = Color(vt.colorHex)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(62.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioPanel)
+                        .border(0.75.dp, vColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .width(headerWidth)
+                            .fillMaxHeight()
+                            .clickable(onClick = onOpenVocalStudio)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = vColor, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = vt.name,
+                                style = MaterialTheme.typography.labelSmall.copy(color = vColor, fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${vt.clips.size} audio clips",
+                                style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 8.sp)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .horizontalScroll(hScroll)
+                            .background(StudioObsidian)
+                    ) {
+                        val msPerBar = (60_000.0 / project.bpm.coerceIn(55, 200)) * 4.0
+                        vt.clips.forEach { clip ->
+                            val take = vt.takes.find { it.id == clip.takeId }
+                            val durMs = if (clip.trimEndMs > clip.trimStartMs) (clip.trimEndMs - clip.trimStartMs) else (take?.durationMs ?: 4000L)
+                            val bars = (durMs / msPerBar).toFloat().coerceAtLeast(0.5f)
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = (clip.startBar * barWidthDp).dp, y = 5.dp)
+                                    .width((bars * barWidthDp).dp.coerceAtLeast(28.dp))
+                                    .height(52.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(vColor.copy(alpha = 0.22f))
+                                    .border(1.dp, vColor, RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onOpenVocalStudio)
+                                    .padding(4.dp)
+                            ) {
+                                Text(
+                                    text = clip.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary, fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                    maxLines = 1
+                                )
+                                if (take != null && take.waveformPeaks.isNotEmpty()) {
+                                    Canvas(modifier = Modifier.fillMaxSize().padding(top = 12.dp)) {
+                                        val midY = size.height / 2f
+                                        val stepX = size.width / take.waveformPeaks.size
+                                        take.waveformPeaks.forEachIndexed { i, p ->
+                                            val h = (p.coerceIn(0f, 1f) * midY * 0.9f).coerceAtLeast(1f)
+                                            drawLine(
+                                                color = vColor,
+                                                start = Offset(i * stepX, midY - h),
+                                                end = Offset(i * stepX, midY + h),
+                                                strokeWidth = 1.8f
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (loopSongMode) {
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = (playheadFrac * barWidthDp).dp)
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .background(PlayGreen)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (project.channels.isEmpty() && project.playlistClips.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(StudioPanel)
+                            .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Blank Arrangement — Ready to Build",
+                            style = MaterialTheme.typography.titleSmall.copy(color = TextPrimary, fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Add instruments from Sounds or Channel Rack, tap a bar to place clips, or let CHIZ AI draft your song.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onOpenSounds,
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioTeal, contentColor = StudioObsidian),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Add Sounds", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenChizAi,
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ElectricAmber, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Ask CHIZ AI", color = ElectricAmber)
                             }
                         }
                     }
                 }
             }
+
+            // Helpful prompt row to add vocals/audio directly into arrangement
+            item {
+                OutlinedButton(
+                    onClick = onOpenVocalStudio,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp).height(44.dp)
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Record or Edit Vocals / Audio Clips", color = StudioTeal)
+                }
+            }
         }
     }
 
+    // Clip Action Dialog (Move, Resize, Split, Duplicate, Remove)
     editingClip?.let { clip ->
         AlertDialog(
             onDismissRequest = { editingClip = null },
@@ -401,7 +766,7 @@ fun PlaylistScreen(
                         "Bar ${clip.startBar + 1} • Length ${clip.lengthBars} bars (${clip.sectionType.label})",
                         style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondary)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = {
                             onMoveOrResizeClip(clip.id, -1, 0)
                             editingClip = clip.copy(startBar = (clip.startBar - 1).coerceAtLeast(0))
@@ -423,28 +788,214 @@ fun PlaylistScreen(
                             editingClip = clip.copy(lengthBars = clip.lengthBars + 1)
                         }) { Text("+1b") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = {
+                            onSplitClip(clip.id)
+                            editingClip = null
+                        }, enabled = clip.lengthBars >= 2) {
+                            Icon(Icons.Default.ContentCut, contentDescription = null, tint = ElectricAmber, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Split", color = if (clip.lengthBars >= 2) ElectricAmber else TextMuted, fontSize = 11.sp)
+                        }
+                        TextButton(onClick = {
+                            onCopyClip(clip.id)
+                            editingClip = null
+                        }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Copy", color = TextPrimary, fontSize = 11.sp)
+                        }
                         TextButton(onClick = {
                             onDuplicateClip(clip.id)
                             editingClip = null
                         }) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Duplicate", color = StudioTeal)
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Dup", color = StudioTeal, fontSize = 11.sp)
                         }
                         TextButton(onClick = {
                             onRemoveClip(clip.id)
                             editingClip = null
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = RecordRed, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Remove", color = RecordRed)
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = RecordRed, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Del", color = RecordRed, fontSize = 11.sp)
+                        }
+                    }
+                    if (project.playlistTracks.size > 1) {
+                        Text("Move to Track:", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            project.playlistTracks.forEach { targetTrack ->
+                                val isCur = targetTrack.id == clip.trackId
+                                val tCol = Color(targetTrack.colorHex)
+                                Surface(
+                                    onClick = {
+                                        if (!isCur) {
+                                            onMoveClipToTrack(clip.id, targetTrack.id)
+                                            editingClip = clip.copy(trackId = targetTrack.id)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isCur) tCol.copy(alpha = 0.28f) else StudioObsidian,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .border(1.dp, if (isCur) tCol else StudioBorder, RoundedCornerShape(6.dp))
+                                ) {
+                                    Text(
+                                        text = targetTrack.name,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = if (isCur) tCol else TextSecondary,
+                                            fontWeight = if (isCur) FontWeight.Bold else FontWeight.Normal
+                                        ),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { editingClip = null }) { Text("Done") }
+            }
+        )
+    }
+
+    // Track Rename, Volume & Pan Dialog
+    editingTrack?.let { tr ->
+        var name by remember(tr.id) { mutableStateOf(tr.name) }
+        var vol by remember(tr.id) { mutableFloatStateOf(tr.volume) }
+        var pan by remember(tr.id) { mutableFloatStateOf(tr.pan) }
+        val panLabel = when {
+            pan < -0.05f -> "L${(-pan * 100).toInt()}"
+            pan > 0.05f -> "R${(pan * 100).toInt()}"
+            else -> "Center"
+        }
+        AlertDialog(
+            onDismissRequest = { editingTrack = null },
+            containerColor = StudioPanel,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Edit, contentDescription = null, tint = ElectricAmber, modifier = Modifier.size(18.dp))
+                    Text("Track Settings", color = TextPrimary)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Track Name") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricAmber,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+                    Text("Track Volume: ${(vol * 100).toInt()}%", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                    Slider(
+                        value = vol,
+                        onValueChange = {
+                            vol = it
+                            onSetTrackVolume(tr.id, it)
+                        },
+                        valueRange = 0f..1.3f,
+                        colors = SliderDefaults.colors(thumbColor = Color(tr.colorHex), activeTrackColor = Color(tr.colorHex))
+                    )
+                    Text("Track Pan: $panLabel", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                    Slider(
+                        value = pan,
+                        onValueChange = {
+                            pan = it
+                            onSetTrackPan(tr.id, it)
+                        },
+                        valueRange = -1f..1f,
+                        colors = SliderDefaults.colors(thumbColor = StudioTeal, activeTrackColor = StudioTeal)
+                    )
+                    if (project.playlistTracks.size > 1) {
+                        OutlinedButton(
+                            onClick = {
+                                onRemoveTrack(tr.id)
+                                editingTrack = null
+                            },
+                            modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("delete_playlist_track_button")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = RecordRed, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Delete Track & Clips", color = RecordRed)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameTrack(tr.id, name)
+                        editingTrack = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricAmber, contentColor = StudioObsidian)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTrack = null }) { Text("Close") }
+            }
+        )
+    }
+
+    // Loop Region Configuration Dialog
+    if (showLoopDialog) {
+        var enabled by remember { mutableStateOf(project.loopEnabled) }
+        var start by remember { mutableFloatStateOf((project.loopStartBar + 1).toFloat()) }
+        var end by remember { mutableFloatStateOf(project.loopEndBar.toFloat()) }
+        AlertDialog(
+            onDismissRequest = { showLoopDialog = false },
+            containerColor = StudioPanel,
+            title = { Text("Playlist Loop Region", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        onClick = { enabled = !enabled },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (enabled) ElectricAmberSoft else StudioObsidian,
+                        modifier = Modifier.fillMaxWidth().border(1.dp, if (enabled) ElectricAmber else StudioBorder, RoundedCornerShape(8.dp))
+                    ) {
+                        Text(
+                            text = if (enabled) "Loop Region: ENABLED" else "Loop Region: OFF (Full Song)",
+                            style = MaterialTheme.typography.labelMedium.copy(color = if (enabled) ElectricAmber else TextSecondary),
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    Text("Start Bar: ${start.toInt()}", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary))
+                    Slider(
+                        value = start,
+                        onValueChange = {
+                            start = it
+                            if (end <= start) end = start + 1f
+                        },
+                        valueRange = 1f..32f
+                    )
+                    Text("End Bar: ${end.toInt()}", style = MaterialTheme.typography.labelSmall.copy(color = TextPrimary))
+                    Slider(
+                        value = end,
+                        onValueChange = { end = it.coerceAtLeast(start + 1f) },
+                        valueRange = 2f..36f
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSetLoopRegion(enabled, (start.toInt() - 1).coerceAtLeast(0), end.toInt())
+                    showLoopDialog = false
+                }) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLoopDialog = false }) { Text("Cancel") }
             }
         )
     }

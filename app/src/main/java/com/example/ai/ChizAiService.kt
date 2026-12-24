@@ -561,90 +561,302 @@ class ChizAiService {
             ?: channels.firstOrNull { it.name.contains(name.trim(), ignoreCase = true) || name.trim().contains(it.name, ignoreCase = true) }
     }
 
-    fun applyOfflineProducerAction(project: DawProject, action: OfflineAction, report: MixAnalysisReport? = null): AiProposal {
-        val pat = project.activePattern
-        val channels = project.channels.toMutableList()
-        var notesMap = pat?.notesByChannel.orEmpty().toMutableMap()
-        var stepsMap = pat?.stepsByChannel.orEmpty().toMutableMap()
+    /**
+     * Executes natural-language music production requests locally using CM Studio's music theory,
+     * drum groove, arrangement, and acoustic mixing engine — zero API credits required.
+     */
+    fun runLocalProducerPrompt(
+        project: DawProject,
+        rawPrompt: String,
+        report: MixAnalysisReport? = null
+    ): AiProposal {
+        val p = rawPrompt.trim().lowercase()
         val bullets = mutableListOf<String>()
-        var swing = pat?.swing ?: 0f
-        var updatedProject = project
+        var updated = project
+        val pat = updated.activePattern ?: com.example.data.model.Pattern(name = "Pattern 1", lengthSteps = 16).also {
+            updated = updated.copy(patterns = listOf(it), activePatternId = it.id)
+        }
+        val channels = updated.channels.toMutableList()
+        val stepsMap = pat.stepsByChannel.toMutableMap()
+        val notesMap = pat.notesByChannel.toMutableMap()
+        var bpm = updated.bpm
+        var rootKey = updated.rootKey
+        var scale = updated.scale
+        var swing = pat.swing
+        var tracks = updated.playlistTracks.toMutableList()
+        var clips = updated.playlistClips.toMutableList()
+        var extraPatterns = updated.patterns.toMutableList()
 
-        when (action) {
-            OfflineAction.SOULFUL_CHORDS -> {
-                if (pat != null) {
-                    var piano = channels.find { it.instrumentType.name.startsWith("PIANO") }
-                    if (piano == null) {
-                        piano = Channel(name = "Soulful EP", instrumentType = InstrumentType.PIANO_SOULFUL, fx = ChannelFx(reverbEnabled = true, reverbMix = 0.32f))
-                        channels.add(piano)
-                    }
-                    notesMap[piano.id] = LocalCompositionEngine.generateChordProgression(project.rootKey, project.scale, "soulful", pat.lengthSteps)
-                    bullets.add("Generated 4-chord progression on ${piano.name}")
-                }
+        fun ensureChannel(preferredName: String, type: InstrumentType, fx: ChannelFx = ChannelFx()): Channel {
+            val existing = channels.firstOrNull { it.instrumentType == type }
+            if (existing != null) return existing
+            val created = Channel(name = preferredName, instrumentType = type, fx = fx)
+            channels.add(created)
+            bullets.add("Added instrument: $preferredName")
+            return created
+        }
+
+        // 1. Tempo change
+        val bpmMatch = Regex("\\b(\\d{2,3})\\s*bpm\\b").find(p)
+        when {
+            bpmMatch != null -> {
+                val target = bpmMatch.groupValues[1].toInt().coerceIn(55, 200)
+                if (target != bpm) { bullets.add("BPM: $bpm → $target"); bpm = target }
             }
-            OfflineAction.AMAPIANO_LOG_DRUM -> {
-                if (pat != null) {
-                    var logCh = channels.find { it.instrumentType == InstrumentType.LOG_DRUM_DEEP || it.instrumentType == InstrumentType.LOG_DRUM_MELODIC }
-                    if (logCh == null) {
-                        logCh = Channel(name = "Log Drum", instrumentType = InstrumentType.LOG_DRUM_DEEP, fx = ChannelFx(volume = 0.92f, eqLow = 3f, distortionEnabled = true, distortionDrive = 0.16f))
-                        channels.add(logCh)
-                    }
-                    notesMap[logCh.id] = LocalCompositionEngine.generateAmapianoLogDrum(project.rootKey, project.scale, 0.85f, pat.lengthSteps)
-                    bullets.add("Generated syncopated Amapiano log drum on ${logCh.name}")
-                }
+            "faster" in p || "upbeat" in p -> {
+                val target = (bpm + 8).coerceAtMost(180)
+                bullets.add("BPM: $bpm → $target"); bpm = target
             }
-            OfflineAction.EMOTIONAL_MELODY -> {
-                if (pat != null) {
-                    val target = channels.find { it.instrumentType == InstrumentType.SYNTH_LEAD || it.instrumentType == InstrumentType.GUITAR_PLUCK || it.instrumentType.name.startsWith("PIANO") }
-                        ?: Channel(name = "Soft Lead", instrumentType = InstrumentType.SYNTH_LEAD).also { channels.add(it) }
-                    notesMap[target.id] = LocalCompositionEngine.generateEmotionalMelody(project.rootKey, project.scale, pat.lengthSteps)
-                    bullets.add("Composed emotional melody on ${target.name}")
-                }
+            "slower" in p || "chill" in p -> {
+                val target = (bpm - 8).coerceAtLeast(65)
+                bullets.add("BPM: $bpm → $target"); bpm = target
             }
-            OfflineAction.NATURAL_SWING -> {
-                if (pat != null) {
-                    swing = 0.24f
-                    channels.filter { it.instrumentType.isDrum }.forEach { ch ->
-                        stepsMap[ch.id]?.let { stepsMap[ch.id] = LocalCompositionEngine.variateSteps(it, pat.lengthSteps) }
-                    }
-                    bullets.add("Set swing to 24% & humanized drum velocities")
-                }
-            }
-            OfflineAction.BALANCE_MIXER -> {
-                channels.forEachIndexed { idx, ch ->
-                    val vol = when {
-                        ch.instrumentType.name.startsWith("KICK") -> 0.88f
-                        ch.instrumentType.name.startsWith("LOG") || ch.instrumentType.name.startsWith("BASS") -> 0.86f
-                        ch.instrumentType.name.startsWith("SHAKER") || ch.instrumentType.name.contains("HAT") -> 0.54f
-                        ch.instrumentType.name.startsWith("PAD") || ch.instrumentType.name.startsWith("STRINGS") -> 0.44f
-                        else -> 0.72f
-                    }
-                    channels[idx] = ch.copy(fx = ch.fx.copy(volume = vol))
-                }
-                bullets.add("Balanced all ${channels.size} instrumental faders for headroom")
-            }
-            OfflineAction.AUTO_MIX_MASTER -> {
-                if (report != null) {
-                    updatedProject = MixAnalysisEngine.computeAutoMixAndMaster(project, report, project.mastering.targetLufs)
-                    bullets.add("Optimized Vocal & Bus EQ/Compression from live acoustic scan")
-                    bullets.add("Configured Multiband Mastering Engine for ${project.mastering.targetLufs.toInt()} LUFS")
-                }
+            "change the tempo" in p || "tempo" in p -> {
+                val target = if (bpm >= 120) 112 else 128
+                bullets.add("BPM: $bpm → $target"); bpm = target
             }
         }
 
-        if (action != OfflineAction.AUTO_MIX_MASTER && pat != null) {
-            updatedProject = project.copy(
-                channels = channels,
-                patterns = project.patterns.map {
-                    if (it.id == pat.id) pat.copy(swing = swing, notesByChannel = notesMap, stepsByChannel = stepsMap) else it
+        // 2. Full Soulful Amapiano Beat
+        if ("amapiano" in p && ("beat" in p || "create" in p || "make" in p)) {
+            bpm = 112; rootKey = "F"; scale = ScaleType.MINOR; swing = 0.22f
+            val kick = ensureChannel("Kick", InstrumentType.KICK_AMAPIANO, ChannelFx(volume = 0.88f, compressorEnabled = true))
+            val shaker = ensureChannel("Shaker", InstrumentType.SHAKER_AMAPIANO, ChannelFx(volume = 0.56f, pan = 0.16f))
+            val clap = ensureChannel("Clap", InstrumentType.CLAP_WIDE, ChannelFx(volume = 0.62f, pan = -0.1f, reverbEnabled = true, reverbMix = 0.22f))
+            val conga = ensureChannel("Conga", InstrumentType.CONGA_PERC, ChannelFx(volume = 0.54f, pan = -0.22f))
+            val log = ensureChannel("Log Drum", InstrumentType.LOG_DRUM_DEEP, ChannelFx(volume = 0.92f, eqLow = 3f, distortionEnabled = true, distortionDrive = 0.18f))
+            val ep = ensureChannel("Soulful EP", InstrumentType.PIANO_SOULFUL, ChannelFx(volume = 0.68f, reverbEnabled = true, reverbMix = 0.34f, chorusEnabled = true, chorusMix = 0.28f))
+            stepsMap[kick.id] = LocalCompositionEngine.generateDrumGroove(InstrumentType.KICK_AMAPIANO, com.example.data.model.GenrePreset.SOULFUL_AMAPIANO)
+            stepsMap[shaker.id] = LocalCompositionEngine.generateDrumGroove(InstrumentType.SHAKER_AMAPIANO, com.example.data.model.GenrePreset.SOULFUL_AMAPIANO)
+            stepsMap[clap.id] = LocalCompositionEngine.generateDrumGroove(InstrumentType.CLAP_WIDE, com.example.data.model.GenrePreset.SOULFUL_AMAPIANO)
+            stepsMap[conga.id] = LocalCompositionEngine.generateDrumGroove(InstrumentType.CONGA_PERC, com.example.data.model.GenrePreset.SOULFUL_AMAPIANO)
+            notesMap[log.id] = LocalCompositionEngine.generateAmapianoLogDrum(rootKey, scale, 0.85f, pat.lengthSteps)
+            notesMap[ep.id] = LocalCompositionEngine.generateChordProgression(rootKey, scale, "soulful", pat.lengthSteps)
+            bullets.add("Built complete Soulful Amapiano groove (112 BPM, F Minor) with drums, chords & log drum")
+        }
+
+        // 3. Melodic Drill melody / beat
+        if ("drill" in p) {
+            if (bpm < 130) { bpm = 142; bullets.add("Set Drill tempo to 142 BPM") }
+            scale = ScaleType.HARMONIC_MINOR
+            val target = ensureChannel("Dark Piano", InstrumentType.PIANO_DARK, ChannelFx(volume = 0.74f, reverbEnabled = true, reverbMix = 0.38f, delayEnabled = true, delayMix = 0.18f))
+            val bell = ensureChannel("Afro Bell", InstrumentType.BELL_SOFT, ChannelFx(volume = 0.56f, reverbEnabled = true, reverbMix = 0.42f))
+            notesMap[target.id] = LocalCompositionEngine.generateChordProgression(rootKey, scale, "drill", pat.lengthSteps)
+            notesMap[bell.id] = LocalCompositionEngine.generateEmotionalMelody(rootKey, scale, pat.lengthSteps)
+            if ("beat" in p || "drum" in p) {
+                val k = ensureChannel("Kick 808", InstrumentType.KICK_808, ChannelFx(volume = 0.9f, compressorEnabled = true))
+                val sn = ensureChannel("Snare", InstrumentType.SNARE_CRISP, ChannelFx(volume = 0.76f))
+                val hh = ensureChannel("Drill Hat", InstrumentType.DRILL_HAT, ChannelFx(volume = 0.58f, pan = 0.15f))
+                val bass = ensureChannel("Sliding 808", InstrumentType.BASS_SLIDING_808, ChannelFx(volume = 0.9f, eqLow = 3.5f, distortionEnabled = true, distortionDrive = 0.24f))
+                stepsMap[k.id] = LocalCompositionEngine.generateDrumGroove(InstrumentType.KICK_808, com.example.data.model.GenrePreset.MELODIC_DRILL)
+                stepsMap[sn.id] = LocalCompositionEngine.generateDrumGroove(InstrumentType.SNARE_CRISP, com.example.data.model.GenrePreset.MELODIC_DRILL)
+                stepsMap[hh.id] = LocalCompositionEngine.generateDrumGroove(InstrumentType.DRILL_HAT, com.example.data.model.GenrePreset.MELODIC_DRILL)
+                notesMap[bass.id] = LocalCompositionEngine.generateDrill808(rootKey, scale, pat.lengthSteps)
+            }
+            bullets.add("Created haunting melodic drill motif in $rootKey ${scale.label}")
+        }
+
+        // 4. Powerful Log Drum
+        if ("log drum" in p || "logdrum" in p) {
+            val logCh = ensureChannel("Log Drum", InstrumentType.LOG_DRUM_DEEP, ChannelFx(volume = 0.95f, eqLow = 3.5f, distortionEnabled = true, distortionDrive = 0.22f, compressorEnabled = true))
+            notesMap[logCh.id] = LocalCompositionEngine.generateAmapianoLogDrum(rootKey, scale, 0.95f, pat.lengthSteps)
+            bullets.add("Wrote powerful syncopated log drum pattern on ${logCh.name}")
+        }
+
+        // 5. Emotional piano chords
+        if ("chord" in p || "piano" in p) {
+            val ep = channels.firstOrNull { it.instrumentType.name.startsWith("PIANO") }
+                ?: ensureChannel("Soulful EP", InstrumentType.PIANO_SOULFUL, ChannelFx(volume = 0.7f, reverbEnabled = true, reverbMix = 0.36f, chorusEnabled = true, chorusMix = 0.25f))
+            val mood = if ("dark" in p) "drill" else if ("jazz" in p || "private" in p) "jazzy" else "emotional"
+            notesMap[ep.id] = LocalCompositionEngine.generateChordProgression(rootKey, scale, mood, pat.lengthSteps)
+            bullets.add("Wrote $mood piano chord progression on ${ep.name}")
+        }
+
+        // 6. Bassline
+        if ("bass" in p || "808" in p) {
+            val type = if (bpm >= 130) InstrumentType.BASS_SLIDING_808 else InstrumentType.BASS_DEEP_SUB
+            val bass = ensureChannel(if (bpm >= 130) "Sliding 808" else "Deep Sub", type, ChannelFx(volume = 0.86f, eqLow = 3f))
+            notesMap[bass.id] = if (bpm >= 130) {
+                LocalCompositionEngine.generateDrill808(rootKey, scale, pat.lengthSteps)
+            } else {
+                val root = (36 + MusicTheory.rootToPitchClass(rootKey) - 12).coerceIn(28, 44)
+                listOf(
+                    MidiNote(pitch = root, startStep = 0f, durationSteps = 3.5f, velocity = 0.9f),
+                    MidiNote(pitch = root, startStep = 6f, durationSteps = 2f, velocity = 0.8f),
+                    MidiNote(pitch = (root - 2).coerceAtLeast(28), startStep = 8f, durationSteps = 3.5f, velocity = 0.88f),
+                    MidiNote(pitch = (root + 3).coerceAtMost(48), startStep = 12f, durationSteps = 3.5f, velocity = 0.84f)
+                )
+            }
+            bullets.add("Added melodic bassline on ${bass.name}")
+        }
+
+        // 7. Second Melody / Top Melody
+        if ("second melody" in p || "counter" in p || ("melody" in p && "drill" !in p)) {
+            val leadType = if ("bell" in p) InstrumentType.BELL_SOFT else if ("pluck" in p) InstrumentType.PLUCK_SYNTH else InstrumentType.SYNTH_LEAD
+            val lead = ensureChannel(if (leadType == InstrumentType.BELL_SOFT) "Counter Bell" else "Counter Melody", leadType, ChannelFx(volume = 0.62f, pan = 0.22f, delayEnabled = true, delayMix = 0.2f, reverbEnabled = true, reverbMix = 0.34f))
+            val melody = LocalCompositionEngine.generateEmotionalMelody(rootKey, scale, pat.lengthSteps).map {
+                it.copy(pitch = (it.pitch + 12).coerceAtMost(84))
+            }
+            notesMap[lead.id] = melody
+            bullets.add("Added counter-melody on ${lead.name}")
+        }
+
+        // 8. Darker mood
+        if ("dark" in p) {
+            scale = ScaleType.HARMONIC_MINOR
+            channels.forEachIndexed { idx, ch ->
+                if (!ch.instrumentType.isDrum && !ch.instrumentType.name.contains("BASS")) {
+                    channels[idx] = ch.copy(fx = ch.fx.copy(filterEnabled = true, filterCutoff = 0.56f, reverbEnabled = true, reverbMix = (ch.fx.reverbMix + 0.12f).coerceAtMost(0.6f)))
+                }
+            }
+            bullets.add("Shifted scale to Harmonic Minor & warmed top-end with low-pass filters")
+        }
+
+        // 9. Energetic Chorus / Harder Drums
+        if ("energetic" in p || "harder" in p || "punch" in p) {
+            channels.forEachIndexed { idx, ch ->
+                if (ch.instrumentType.isDrum || ch.instrumentType.name.startsWith("LOG")) {
+                    channels[idx] = ch.copy(fx = ch.fx.copy(
+                        volume = (ch.fx.volume + 0.08f).coerceAtMost(1.05f),
+                        compressorEnabled = true,
+                        compressorRatio = 0.6f,
+                        distortionEnabled = ch.instrumentType.name.startsWith("LOG") || ch.fx.distortionEnabled,
+                        distortionDrive = if (ch.instrumentType.name.startsWith("LOG")) 0.28f else ch.fx.distortionDrive
+                    ))
+                }
+            }
+            bullets.add("Boosted drum punch, compression & log drum drive for high energy")
+        }
+
+        // 10. Create Bridge section
+        if ("bridge" in p) {
+            val bridgePat = pat.copy(
+                id = UUID.randomUUID().toString(),
+                name = "Bridge",
+                stepsByChannel = emptyMap(),
+                notesByChannel = notesMap.filterKeys { id ->
+                    channels.firstOrNull { it.id == id }?.let { !it.instrumentType.isDrum && !it.instrumentType.name.contains("LOG") } == true
                 }
             )
+            extraPatterns.add(bridgePat)
+            val tr0 = tracks.firstOrNull() ?: com.example.data.model.PlaylistTrack(name = "Main", colorHex = 0xFF38BDF8).also { tracks.add(it) }
+            val start = updated.totalBars.coerceAtLeast(8)
+            clips.add(PlaylistClip(trackId = tr0.id, patternId = bridgePat.id, startBar = start, lengthBars = 4, label = "Bridge", sectionType = SongSection.BRIDGE))
+            bullets.add("Created stripped-back Bridge pattern & placed at Bar ${start + 1}")
         }
-        updatedProject = updatedProject.copy(
-            aiHistory = (project.aiHistory + AiEditRecord(prompt = action.label, summary = action.label, changesCount = bullets.size, source = "Offline Engine")).takeLast(30),
+
+        // 11. Arrange full song (Intro → Verse → Chorus → Bridge → Final Chorus → Outro)
+        if ("arrange" in p || "complete song" in p || "full song" in p) {
+            if (tracks.size < 2) {
+                tracks.add(com.example.data.model.PlaylistTrack(name = "Drums & Bass", colorHex = 0xFFFF8A2B))
+            }
+            val tKeys = tracks[0].id
+            val tDrums = tracks[1].id
+            val introPat = pat.copy(
+                id = UUID.randomUUID().toString(),
+                name = "Intro",
+                stepsByChannel = emptyMap(),
+                notesByChannel = notesMap.filterKeys { id -> channels.firstOrNull { it.id == id }?.instrumentType?.name?.startsWith("PIANO") == true }
+            )
+            if (extraPatterns.none { it.name == "Intro" }) extraPatterns.add(introPat)
+            clips = mutableListOf(
+                PlaylistClip(trackId = tKeys, patternId = introPat.id, startBar = 0, lengthBars = 4, label = "Intro", sectionType = SongSection.INTRO),
+                PlaylistClip(trackId = tKeys, patternId = pat.id, startBar = 4, lengthBars = 8, label = "Verse 1", sectionType = SongSection.VERSE),
+                PlaylistClip(trackId = tDrums, patternId = pat.id, startBar = 4, lengthBars = 8, label = "Verse Groove", sectionType = SongSection.VERSE),
+                PlaylistClip(trackId = tKeys, patternId = pat.id, startBar = 12, lengthBars = 8, label = "Chorus", sectionType = SongSection.CHORUS),
+                PlaylistClip(trackId = tDrums, patternId = pat.id, startBar = 12, lengthBars = 8, label = "Chorus Drop", sectionType = SongSection.CHORUS),
+                PlaylistClip(trackId = tKeys, patternId = introPat.id, startBar = 20, lengthBars = 4, label = "Bridge", sectionType = SongSection.BRIDGE),
+                PlaylistClip(trackId = tKeys, patternId = pat.id, startBar = 24, lengthBars = 8, label = "Final Chorus", sectionType = SongSection.CHORUS),
+                PlaylistClip(trackId = tDrums, patternId = pat.id, startBar = 24, lengthBars = 8, label = "Final Drop", sectionType = SongSection.CHORUS),
+                PlaylistClip(trackId = tKeys, patternId = introPat.id, startBar = 32, lengthBars = 4, label = "Outro", sectionType = SongSection.OUTRO)
+            )
+            bullets.add("Arranged 36-bar song: Intro → Verse → Chorus → Bridge → Final Chorus → Outro")
+        }
+
+        // 12. Improve mixing
+        if ("mix" in p || "balance" in p || "master" in p) {
+            channels.forEachIndexed { idx, ch ->
+                val vol = when {
+                    ch.instrumentType.name.startsWith("KICK") -> 0.88f
+                    ch.instrumentType.name.startsWith("LOG") || ch.instrumentType.name.startsWith("BASS") -> 0.86f
+                    ch.instrumentType.name.startsWith("SHAKER") || ch.instrumentType.name.contains("HAT") -> 0.54f
+                    ch.instrumentType.name.startsWith("PAD") || ch.instrumentType.name.startsWith("STRINGS") -> 0.44f
+                    else -> 0.72f
+                }
+                channels[idx] = ch.copy(fx = ch.fx.copy(volume = vol))
+            }
+            bullets.add("Balanced mixer faders for clean vocal & sub headroom")
+        }
+
+        // Default fallback if prompt was open-ended: add soulful groove & chords
+        if (bullets.isEmpty()) {
+            val ep = ensureChannel("Soulful EP", InstrumentType.PIANO_SOULFUL, ChannelFx(volume = 0.68f, reverbEnabled = true, reverbMix = 0.34f))
+            notesMap[ep.id] = LocalCompositionEngine.generateChordProgression(rootKey, scale, "soulful", pat.lengthSteps)
+            bullets.add("Added soulful chord progression on ${ep.name} (try specifying Amapiano, Drill, Log Drum, Bassline, Bridge, or Arrange)")
+        }
+
+        val updatedActivePat = pat.copy(swing = swing, stepsByChannel = stepsMap, notesByChannel = notesMap)
+        val finalPatterns = extraPatterns.map { if (it.id == updatedActivePat.id) updatedActivePat else it }
+
+        var proposed = updated.copy(
+            bpm = bpm,
+            rootKey = rootKey,
+            scale = scale,
+            channels = channels,
+            patterns = finalPatterns,
+            activePatternId = updatedActivePat.id,
+            playlistTracks = tracks,
+            playlistClips = clips
+        )
+        if (("mix" in p || "master" in p) && report != null) {
+            proposed = MixAnalysisEngine.computeAutoMixAndMaster(proposed, report, proposed.mastering.targetLufs)
+            bullets.add("Optimized EQ & Mastering chain from live loudness scan")
+        }
+        proposed = proposed.copy(
+            aiHistory = (project.aiHistory + AiEditRecord(prompt = rawPrompt, summary = bullets.first(), changesCount = bullets.size, source = "CHIZ AI Local Engine")).takeLast(30),
             updatedAt = System.currentTimeMillis()
         )
-        return AiProposal(action.label, action.label, "Applied locally using CM Studio's acoustic & theory engine (zero API call, raw audio never leaves device).", bullets, updatedProject, bullets.size, "Local Engine")
+        return AiProposal(
+            prompt = rawPrompt,
+            summary = bullets.first().take(48),
+            explanation = "Executed directly on your project using CM Studio's local music theory & DSP engine (works offline with zero credits).",
+            changeBullets = bullets,
+            proposedProject = proposed,
+            changesCount = bullets.size,
+            modelUsed = "Local Producer Engine"
+        )
+    }
+
+    fun applyOfflineProducerAction(project: DawProject, action: OfflineAction, report: MixAnalysisReport? = null): AiProposal {
+        return when (action) {
+            OfflineAction.SOULFUL_CHORDS -> runLocalProducerPrompt(project, "Give me emotional piano chords", report)
+            OfflineAction.AMAPIANO_LOG_DRUM -> runLocalProducerPrompt(project, "Add a powerful log drum pattern", report)
+            OfflineAction.EMOTIONAL_MELODY -> runLocalProducerPrompt(project, "Add a second melody", report)
+            OfflineAction.NATURAL_SWING -> {
+                val pat = project.activePattern ?: return runLocalProducerPrompt(project, "Make drums hit harder", report)
+                val ns = pat.stepsByChannel.toMutableMap()
+                project.channels.filter { it.instrumentType.isDrum }.forEach { ch ->
+                    ns[ch.id]?.let { ns[ch.id] = LocalCompositionEngine.variateSteps(it, pat.lengthSteps) }
+                }
+                val proposed = project.copy(
+                    patterns = project.patterns.map { if (it.id == pat.id) pat.copy(swing = 0.24f, stepsByChannel = ns) else it },
+                    aiHistory = (project.aiHistory + AiEditRecord(prompt = action.label, summary = "Humanized groove", changesCount = 2, source = "Local Engine")).takeLast(30),
+                    updatedAt = System.currentTimeMillis()
+                )
+                AiProposal(action.label, "Humanized Groove", "Applied 24% swing and dynamic drum velocities locally.", listOf("Set swing to 24%", "Humanized active drum step velocities"), proposed, 2, "Local Producer Engine")
+            }
+            OfflineAction.BALANCE_MIXER -> runLocalProducerPrompt(project, "Improve the mixing", report)
+            OfflineAction.FULL_ARRANGEMENT -> runLocalProducerPrompt(project, "Arrange this beat into a complete song", report)
+            OfflineAction.HARDER_DRUMS -> runLocalProducerPrompt(project, "Make the drums hit harder", report)
+            OfflineAction.ADD_BRIDGE -> runLocalProducerPrompt(project, "Create a bridge", report)
+            OfflineAction.AUTO_MIX_MASTER -> {
+                val updated = if (report != null) {
+                    MixAnalysisEngine.computeAutoMixAndMaster(project, report, project.mastering.targetLufs)
+                } else project
+                val bullets = listOf("Optimized Vocal & Bus EQ/Compression", "Configured Mastering Engine for ${project.mastering.targetLufs.toInt()} LUFS")
+                AiProposal(action.label, "AI Mix & Master", "Applied acoustic mastering settings locally.", bullets, updated.copy(updatedAt = System.currentTimeMillis()), bullets.size, "Local Producer Engine")
+            }
+        }
     }
 }
 
@@ -653,6 +865,9 @@ enum class OfflineAction(val label: String) {
     AMAPIANO_LOG_DRUM("Log Drum"),
     EMOTIONAL_MELODY("Melody"),
     NATURAL_SWING("Humanize"),
+    HARDER_DRUMS("Harder Drums"),
+    FULL_ARRANGEMENT("Full Song"),
+    ADD_BRIDGE("Add Bridge"),
     BALANCE_MIXER("Balance Mix"),
     AUTO_MIX_MASTER("AI Mix & Master")
 }

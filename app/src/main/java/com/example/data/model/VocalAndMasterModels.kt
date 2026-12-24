@@ -73,7 +73,10 @@ data class VocalClip(
     val fadeInMs: Long = 20L,
     val fadeOutMs: Long = 35L,
     val gain: Float = 1.0f,       // 0..2.0
-    val offsetMs: Long = 0L       // fine alignment nudge (-300..+300ms)
+    val offsetMs: Long = 0L,      // fine alignment nudge (-300..+300ms)
+    val reversed: Boolean = false,
+    val pitchSemitones: Int = 0,  // -12..+12 semitones
+    val playbackRate: Float = 1.0f // 0.5x..2.0x speed
 )
 
 data class VocalTrack(

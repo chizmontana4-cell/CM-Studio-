@@ -23,16 +23,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -81,23 +85,80 @@ fun PianoRollScreen(
     onDetectScale: () -> Unit,
     onChangeKeyScale: (String, ScaleType) -> Unit,
     onResizeNote: (String, String, Float) -> Unit,
-    onClearNotes: (String) -> Unit
+    onMoveNote: (String, String, Int, Float) -> Unit = { _, _, _, _ -> },
+    onDuplicateNote: (String, String) -> Unit = { _, _ -> },
+    onSetNoteVelocity: (String, String, Float) -> Unit = { _, _, _ -> },
+    onClearNotes: (String) -> Unit,
+    onAddInstrument: () -> Unit = {},
+    onOpenChizAi: () -> Unit = {}
 ) {
     val channel = project.channels.find { it.id == selectedChannelId }
         ?: project.channels.firstOrNull { !it.instrumentType.isDrum }
         ?: project.channels.firstOrNull()
-        ?: return
+
+    if (channel == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(StudioObsidian)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(StudioPanel)
+                    .border(1.dp, StudioBorder, RoundedCornerShape(16.dp))
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Default.MusicNote, contentDescription = null, tint = ElectricAmber, modifier = Modifier.size(36.dp))
+                Text(
+                    text = "No Instruments Yet",
+                    style = MaterialTheme.typography.titleMedium.copy(color = TextPrimary, fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = "Add a piano, log drum, synth, or bell in the Sound Browser or ask CHIZ AI to compose a progression.",
+                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onAddInstrument,
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioTeal, contentColor = StudioObsidian),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("piano_empty_add_instrument")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Instrument", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenChizAi,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("piano_empty_ask_ai")
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ElectricAmber, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ask CHIZ AI", color = ElectricAmber)
+                    }
+                }
+            }
+        }
+        return
+    }
 
     val activePattern = project.activePattern ?: return
     val notes = activePattern.notesByChannel[channel.id].orEmpty()
     val chColor = Color(channel.colorHex)
 
     var centerOctave by remember { mutableIntStateOf(if (channel.instrumentType.name.contains("LOG") || channel.instrumentType.name.contains("BASS")) 2 else 4) }
-    var stepWidthDp by remember { mutableFloatStateOf(38f) }
+    var stepWidthDp by remember { mutableFloatStateOf(44f) }
     var chordMode by remember { mutableStateOf<MusicTheory.ChordVoicing?>(null) }
     var showChannelPicker by remember { mutableStateOf(false) }
     var showKeyPicker by remember { mutableStateOf(false) }
     var lastNoteId by remember { mutableStateOf<String?>(null) }
+    var snapDivision by remember { mutableStateOf("1/16") }
+    var editTool by remember { mutableStateOf("Draw") } // Draw | Edit | Vel
+    val selectedNote = notes.find { it.id == lastNoteId }
 
     // Two full octaves visible with smooth vertical scroll
     val topPitch = ((centerOctave + 2) * 12).coerceAtMost(84)
@@ -258,6 +319,45 @@ fun PianoRollScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
+            // Tool & Snap Selector Row
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Draw", "Edit", "Vel").forEach { tool ->
+                    val sel = editTool == tool
+                    Surface(
+                        onClick = { editTool = tool },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (sel) ElectricAmber.copy(alpha = 0.24f) else StudioObsidian,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(1.dp, if (sel) ElectricAmber else StudioBorder, RoundedCornerShape(6.dp))
+                    ) {
+                        Text(
+                            tool,
+                            style = MaterialTheme.typography.labelSmall.copy(color = if (sel) ElectricAmber else TextSecondary, fontWeight = FontWeight.Bold),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+            Surface(
+                onClick = {
+                    snapDivision = when (snapDivision) {
+                        "1/4" -> "1/8"
+                        "1/8" -> "1/16"
+                        "1/16" -> "1/32"
+                        else -> "1/4"
+                    }
+                },
+                shape = RoundedCornerShape(6.dp),
+                color = StudioObsidian,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(1.dp, StudioTeal.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            ) {
+                Text("SNAP $snapDivision", style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal), modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+            }
+            Spacer(Modifier.width(4.dp))
             Text("CHORD:", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted, fontSize = 9.sp))
             Surface(
                 onClick = { chordMode = null },
@@ -282,11 +382,33 @@ fun PianoRollScreen(
                     Text(v.label, style = MaterialTheme.typography.labelSmall.copy(color = if (sel) StudioTeal else TextSecondary), modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
                 }
             }
-            // Note duration quick tweak for last touched note
-            if (lastNoteId != null) {
-                TextButton(onClick = { lastNoteId?.let { onResizeNote(channel.id, it, 1f) } }) {
-                    Text("+Len", style = MaterialTheme.typography.labelSmall.copy(color = ElectricAmber))
-                }
+        }
+
+        // Quick Selected Note Move / Resize bar (when Edit mode or note selected)
+        if (selectedNote != null && editTool == "Edit") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF141A24))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "NOTE ${MusicTheory.midiToNoteName(selectedNote.pitch)}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = chColor, fontWeight = FontWeight.Bold)
+                )
+                TextButton(onClick = { onMoveNote(channel.id, selectedNote.id, 1, 0f) }) { Text("↑ Pitch", color = StudioTeal) }
+                TextButton(onClick = { onMoveNote(channel.id, selectedNote.id, -1, 0f) }) { Text("↓ Pitch", color = StudioTeal) }
+                TextButton(onClick = { onMoveNote(channel.id, selectedNote.id, 0, -0.5f) }) { Text("← Move", color = TextPrimary) }
+                TextButton(onClick = { onMoveNote(channel.id, selectedNote.id, 0, 0.5f) }) { Text("Move →", color = TextPrimary) }
+                TextButton(onClick = { onResizeNote(channel.id, selectedNote.id, -0.5f) }) { Text("-Len", color = ElectricAmber) }
+                TextButton(onClick = { onResizeNote(channel.id, selectedNote.id, 0.5f) }) { Text("+Len", color = ElectricAmber) }
+                TextButton(
+                    onClick = { onDuplicateNote(channel.id, selectedNote.id) },
+                    modifier = Modifier.testTag("piano_roll_copy_note")
+                ) { Text("Copy", color = PlayGreen, fontWeight = FontWeight.Bold) }
             }
         }
 
@@ -448,13 +570,24 @@ fun PianoRollScreen(
                                     )
                                     .clickable {
                                         lastNoteId = note.id
-                                        onToggleNote(channel.id, note.pitch, note.startStep, note.durationSteps)
+                                        when (editTool) {
+                                            "Edit" -> onPreviewNote(channel, note.pitch)
+                                            "Vel" -> {
+                                                val nextVel = when {
+                                                    note.velocity < 0.5f -> 0.72f
+                                                    note.velocity < 0.88f -> 1.0f
+                                                    else -> 0.35f
+                                                }
+                                                onSetNoteVelocity(channel.id, note.id, nextVel)
+                                            }
+                                            else -> onToggleNote(channel.id, note.pitch, note.startStep, note.durationSteps)
+                                        }
                                     }
                                     .padding(horizontal = 4.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 Text(
-                                    text = MusicTheory.midiToNoteName(note.pitch),
+                                    text = if (editTool == "Vel") "${(note.velocity * 100).toInt()}" else MusicTheory.midiToNoteName(note.pitch),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = StudioObsidian,
                                         fontWeight = FontWeight.Bold,
@@ -464,6 +597,18 @@ fun PianoRollScreen(
                                 )
                             }
                         }
+                    }
+
+                    // Continuous vertical Playhead line during playback
+                    if (transport.isPlaying) {
+                        val pStep = transport.currentStep % activePattern.lengthSteps
+                        Box(
+                            modifier = Modifier
+                                .offset(x = (pStep * stepWidthDp).dp)
+                                .width(2.dp)
+                                .height((pitches.size * rowHeight.value).dp)
+                                .background(PlayGreen)
+                        )
                     }
                 }
             }
@@ -479,7 +624,7 @@ fun PianoRollScreen(
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("VEL", style = MaterialTheme.typography.labelSmall.copy(color = TextMuted), modifier = Modifier.width(46.dp))
+            Text("VEL", style = MaterialTheme.typography.labelSmall.copy(color = StudioTeal, fontWeight = FontWeight.Bold), modifier = Modifier.width(38.dp))
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -493,15 +638,23 @@ fun PianoRollScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height((4 + vel * 34).dp)
+                            .height((6 + vel * 32).dp)
                             .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
                             .background(if (vel > 0f) chColor else StudioBorder.copy(alpha = 0.35f))
+                            .clickable(enabled = stepNotes.isNotEmpty()) {
+                                val nextVel = when {
+                                    vel < 0.5f -> 0.72f
+                                    vel < 0.88f -> 1.0f
+                                    else -> 0.35f
+                                }
+                                stepNotes.forEach { onSetNoteVelocity(channel.id, it.id, nextVel) }
+                            }
                     )
                 }
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "${notes.size} notes",
+                text = "${notes.size}n",
                 style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary)
             )
         }
